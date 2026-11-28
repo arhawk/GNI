@@ -28,7 +28,7 @@ import {
   fetchDashboard,
   type DashboardPayload,
 } from '../apiV2'
-import { DashboardBriefSections } from '../components/reports/DashboardBriefSections'
+import { DashboardBriefSections, PeriodExecutiveOverview } from '../components/reports/DashboardBriefSections'
 import {
   CuratedEvidencePanel,
   ReportExportBar,
@@ -395,16 +395,6 @@ export function ReportCalendarPopover({
   )
 }
 
-const KPI_LABELS_ZH: Record<string, string> = {
-  china_articles: '涉华唯一文章',
-  prev_day_articles: '昨日同期文章',
-  prev_week_articles: '上周同期文章',
-  prev_month_articles: '上月同期文章',
-  delta: '环比变化 Δ',
-  reporting_countries: '报道国家数',
-  major_events: '高重要事件数',
-}
-
 function PeriodBrief({
   data,
   tab,
@@ -453,7 +443,6 @@ function PeriodBrief({
   const assessments = data.assessments || {}
   const assessmentsMeta = data.assessments_meta
   const pkgRefs = (data.report_package as { evidence_refs?: Array<Record<string, unknown>> } | undefined)?.evidence_refs
-  const globalStanceCov = s.v1_stats?.global?.stance_coverage_rate
 
   return (
     <article className="daily-brief">
@@ -466,21 +455,9 @@ function PeriodBrief({
         <QualityGateBanner gate={data.quality_gate} />
         <p className="callout">{data.disclaimer}</p>
         {!assessments.overall_situation_assessment && <p>{s.summary?.overview_text || nar.executive}</p>}
-        <div className="kpi-grid compact">
-          {Object.entries(kpis)
-            .filter(([k]) => k !== 'months_with_history')
-            .map(([k, v]) => (
-              <div key={k}>
-                <div className="muted small">{KPI_LABELS_ZH[k] || k}</div>
-                <strong>{v}</strong>
-              </div>
-            ))}
-          <div>
-            <div className="muted small">立场判定覆盖率</div>
-            <strong>{fmtPct(globalStanceCov)}</strong>
-          </div>
-        </div>
       </header>
+
+      <PeriodExecutiveOverview cadence={tab} v1Global={s.v1_stats?.global} kpis={kpis} />
 
       <section className="brief-section">
         <h2>{isMonthly ? '1 · 月度战略总评（Monthly Executive Assessment）' : '1 · 周度综合研判（Weekly Executive Summary）'}</h2>
@@ -792,18 +769,13 @@ function DailyBrief({
 }) {
   const s = data.sections
   const summary = s.summary
-  const kpis = summary.kpis
   const nar = data.narratives || {}
-  const cmp = summary.comparisons
   const connectedN = data.connected?.countries ?? data.country_scope?.length ?? 0
 
   const stats = s.overview_stats
   const risk = summary.risk_banner
   const assessments = data.assessments || {}
   const assessmentsMeta = data.assessments_meta
-  const prevDayArticles = cmp?.vs_yesterday?.china_articles ?? 0
-  const deltaYesterday = cmp?.vs_yesterday?.delta ?? 0
-  const globalStanceCov = s.v1_stats?.global?.stance_coverage_rate
 
   return (
     <div className="daily-brief daily-brief-v4">
@@ -818,32 +790,6 @@ function DailyBrief({
         <WindowSpecBadge spec={data.window_spec} />
         <QualityGateBanner gate={data.quality_gate} />
         <p className="callout">{data.disclaimer}</p>
-        <div className="kpi-grid compact">
-          <div>
-            <div className="muted small">判定为涉华文章</div>
-            <strong>{kpis.china_articles}</strong>
-          </div>
-          <div>
-            <div className="muted small">昨日同期文章</div>
-            <strong>{prevDayArticles}</strong>
-          </div>
-          <div>
-            <div className="muted small">环比变化 Δ</div>
-            <strong>{deltaYesterday >= 0 ? `+${deltaYesterday}` : deltaYesterday}</strong>
-          </div>
-          <div>
-            <div className="muted small">报道国家数</div>
-            <strong>{kpis.reporting_countries}</strong>
-          </div>
-          <div>
-            <div className="muted small">高重要事件数</div>
-            <strong>{kpis.major_events}</strong>
-          </div>
-          <div>
-            <div className="muted small">立场判定覆盖率</div>
-            <strong>{fmtPct(globalStanceCov)}</strong>
-          </div>
-        </div>
       </header>
 
       {dashboardData && <DashboardBriefSections data={dashboardData} trendDays={14} />}
