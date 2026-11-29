@@ -43,16 +43,12 @@ export function WeeklyReportContent({
 
   const metrics = useMemo(() => adaptPeriodMetrics(data, 'weekly'), [data])
 
-  const changeFindings = useMemo(
-    () =>
-      collectDeduplicatedFindings(
-        data.report_package?.executive_judgments,
-        assessments,
-        ['change_detection_assessment', 'overall_situation_assessment'],
-        5,
-      ),
-    [data.report_package?.executive_judgments, assessments],
-  )
+  const changeFindings = useMemo(() => {
+    if ((assessments.change_detection_assessment?.key_findings || []).length > 0) {
+      return collectDeduplicatedFindings(undefined, assessments, ['change_detection_assessment'], 4)
+    }
+    return collectDeduplicatedFindings(undefined, assessments, ['overall_situation_assessment'], 4)
+  }, [assessments])
 
   const implicationFindings = useMemo(
     () =>

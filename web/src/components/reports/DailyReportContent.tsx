@@ -46,16 +46,15 @@ export function DailyReportContent({
   const assessments = data.assessments || {}
   const returnPath = `/daily?date=${encodeURIComponent(data.period)}`
 
-  const keyFindings = useMemo(
-    () =>
-      collectDeduplicatedFindings(
-        data.report_package?.executive_judgments,
-        assessments,
-        ['overall_situation_assessment', 'change_detection_assessment', 'event_analysis'],
-        5,
-      ),
-    [data.report_package?.executive_judgments, assessments],
-  )
+  const keyFindings = useMemo(() => {
+    if ((assessments.overall_situation_assessment?.key_findings || []).length > 0) {
+      return collectDeduplicatedFindings(undefined, assessments, ['overall_situation_assessment'], 5)
+    }
+    if ((assessments.event_analysis?.key_findings || []).length > 0) {
+      return collectDeduplicatedFindings(undefined, assessments, ['event_analysis'], 5)
+    }
+    return collectDeduplicatedFindings(data.report_package?.executive_judgments, assessments, [], 5)
+  }, [data.report_package?.executive_judgments, assessments])
 
   const metrics = useMemo(() => adaptDailyMetrics(data), [data])
   const watchlist = useMemo(() => adaptDailyWatchlist(data), [data])

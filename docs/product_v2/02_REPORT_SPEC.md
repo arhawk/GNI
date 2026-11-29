@@ -73,10 +73,12 @@ Executive Judgment：
 - 明确判断属于 Observation、Interpretation 或 Hypothesis。
 - 简要说明主要证据范围。
 
-Key Findings：
-- 3–5 条最重要发现。
-- 结论前置。
-- 每条可以下钻证据。
+Key Findings（硬规则，以 2026-11-29 简报风格为基准）：
+- 3–5 条彼此独立的实质事件或政策/行业信号，严格执行“一件事一条发现”，禁止多条发现重复同一事件。
+- 面向金融与政策研究人员，用自然、克制的中文研报语言讲清“具体发生了什么 + 涉华/市场关注点是什么”。
+- 严禁在正文中出现 `metric:...`、`event <uuid>`、`article_count=`、`stance_coverage=` 等系统内部字段或 UUID；数据依据只放 `evidence_refs`。
+- 严禁把“无显著变化”“样本不足不宜判定”“负面占比微升但不构成立场转向”等纯阴性/免责声明写入 Key Findings（统一归入 `uncertainties` / `limitations`）。
+- 结论前置，每条可以下钻原文证据。
 
 Reporting Overview：
 - Article Count。

@@ -47,16 +47,12 @@ export function MonthlyReportContent({
     () => collectDeduplicatedFindings(undefined, assessments, ['narrative_analysis'], 5),
     [assessments],
   )
-  const strategicFindings = useMemo(
-    () =>
-      collectDeduplicatedFindings(
-        data.report_package?.executive_judgments,
-        assessments,
-        ['risk_signal_assessment', 'overall_situation_assessment'],
-        5,
-      ),
-    [data.report_package?.executive_judgments, assessments],
-  )
+  const strategicFindings = useMemo(() => {
+    if ((assessments.overall_situation_assessment?.key_findings || []).length > 0) {
+      return collectDeduplicatedFindings(undefined, assessments, ['overall_situation_assessment'], 5)
+    }
+    return collectDeduplicatedFindings(undefined, assessments, ['risk_signal_assessment'], 5)
+  }, [assessments])
 
   const summaryObj = (sections.summary || {}) as Record<string, unknown>
   const primaryJudgment =

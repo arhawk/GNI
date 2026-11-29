@@ -72,14 +72,19 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="overall_situation_assessment",
             title_zh="全局涉华态势综合研判",
-            prompt_version="assess_overall_v2.1",
+            prompt_version="assess_overall_v2.2",
             required_metrics=("GLOBAL", "COUNTRY", "BOARD", "TOPIC"),
             required_evidence_kinds=("metrics", "events", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务1：Overall Situation Assessment】不得简单拼接文章数、负面比例和议题排名；必须围绕研究问题组织 3-5 条核心判断（Observation -> Context -> Interpretation -> Research Relevance -> Watchlist），无显著变化时明确说明，不强行凑数。",
+            + "\n\n【任务1：Overall Situation Assessment】写作对象是金融与政策研究人员，请使用自然、克制的中文研报语言。\n"
+            "硬性写作规范：\n"
+            "1) 严禁在 summary、title、conclusion、observation、context、interpretation 正文中出现任何系统内部标识或机器字段（例如 metric:COUNTRY:IN、event 1e75acb9、article_count=、stance_coverage=、pct_change=、UUID 等），统计数字请用自然中文表达，引用证据只放在 evidence_refs 数组里。\n"
+            "2) 严禁把“无显著变化”“样本不足不宜判定”“负面占比小幅上升但不构成立场转向”等阴性或免责声明作为 Key Finding，这类数据局限统一写进 uncertainties。\n"
+            "3) 严格执行“一件事一条发现”：findings 只输出 3–5 条彼此独立的实质事件、政策动向或行业/市场信号，每条必须讲清“具体发生了什么 + 涉华与市场关注点是什么”；严禁两条发现都在说同一件事（例如同一选举只写一条综合发现）。",
             task_instructions=(
-                "基于 EVIDENCE_PACKAGE 输出当日全局涉华态势研判（3-5 条高价值 findings，按 importance 区分）：\n"
-                "1) 整体关注格局与核心议题板块；2) 最值得注意的变化及其事件/议题驱动；3) 潜在研究关联与传导机制（无依据留空）；4) 反证（counter_evidence）与数据覆盖局限。\n"
+                "基于 EVIDENCE_PACKAGE 为金融与政策研究人员撰写当期涉华态势研判（3–5 条彼此独立的实质 findings，按 importance 排序）：\n"
+                "每条 finding 聚焦一个具体事件或实质信号：讲清核心事实、主要国家媒体怎么看、以及对宏观/行业/地缘研究的潜在关联；"
+                "不要把报道量统计播报或样本量免责声明写成 finding（样本局限统一放 uncertainties）。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
@@ -88,14 +93,18 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="change_detection_assessment",
             title_zh="周期变化与异常检测研判",
-            prompt_version="assess_change_v2.1",
+            prompt_version="assess_change_v2.2",
             required_metrics=("GLOBAL", "COUNTRY", "TOPIC"),
             required_evidence_kinds=("metrics", "historical_comparison", "representative_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务2：Change Detection】必须对比当前周期与基准周期，严格区分真实变化与小样本波动；每次明显变化必须明确回答：哪个指标变、变化幅度、贡献国家/主题、是否由少数事件或媒体集中造成、是否需继续观察。",
+            + "\n\n【任务2：Change Detection】面向金融与政策研究人员解释当期最值得关注的新增变化，用自然中文研报语言表达。\n"
+            "硬性写作规范：\n"
+            "1) 严禁在正文中出现 metric:...、event UUID、article_count=、prev=、delta=、stance_coverage= 等机器格式字段，证据与指标引用只放在 evidence_refs。\n"
+            "2) 只提炼由真实新闻事件或议题迁移驱动的实质变化；纯属小样本波动、无实质变化或信源噪声的内容不要写成 finding，统一归入 uncertainties。\n"
+            "3) 每次变化必须说明背后的具体新闻事件，不能只报数字涨跌。",
             task_instructions=(
-                "基于 EVIDENCE_PACKAGE 中的当前周期指标、历史基线对比与多因素变化信号（change_signals），识别并解释关键变化与异常：\n"
-                "说明绝对增量、基线水平、主要贡献国家/主题、样本量与信源集中度；对小样本维度必须显式标注不确定性。\n"
+                "基于 EVIDENCE_PACKAGE 中的历史基线对比与变化信号，提炼 2–4 条由具体新闻事件驱动的实质变化（findings）：\n"
+                "用自然中文说明变化背后的具体事件、主要国家与议题来源；小样本不确定性统一归入 uncertainties。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),

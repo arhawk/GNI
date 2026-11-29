@@ -930,6 +930,25 @@ def _research_relevance_blob(rr: ResearchRelevance | None) -> str:
     return f"{rr.relevance_explanation} {' '.join(rr.transmission_channels)}".strip()
 
 
+_MACHINE_ID_RE = re.compile(r"[（(]\s*event\s+[0-9a-f]{6,}\s*[）)]|\bmetric:[A-Z0-9_:-]+", re.IGNORECASE)
+_NEGATIVE_DISCLAIMER_TITLE_RE = re.compile(
+    r"不构成立场转向|不宜判定立场恶化|无显著变化|样本不足.*不具统计意义|属信源集中而非立场转向"
+)
+
+
+def _sanitize_finding_prose(text: str) -> str:
+    """Strip internal machine IDs / UUIDs from human-facing finding prose."""
+    if not text:
+        return text
+    cleaned = _MACHINE_ID_RE.sub("", text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def _is_negative_disclaimer_finding(title: str) -> bool:
+    """Detect pure negative/disclaimer boilerplate that must live in uncertainties, not Key Findings."""
+    return bool(_NEGATIVE_DISCLAIMER_TITLE_RE.search(title or ""))
+
+
 def validate_task_output(
     output: NarrativeTaskOutput,
     bundle: EvidenceBundle,
@@ -967,6 +986,26 @@ def validate_task_output(
     seen_finding_titles: set[str] = set()
     for idx, f in enumerate(out.findings):
         ctx = f"finding[{idx}]"
+        # Hard rule: strip internal machine IDs / UUIDs from human-facing prose.
+        f.title = _sanitize_finding_prose(f.title)
+        f.conclusion = _sanitize_finding_prose(f.conclusion)
+        f.reasoning = _sanitize_finding_prose(f.reasoning)
+        if f.observation and f.observation.description:
+            f.observation.description = _sanitize_finding_prose(f.observation.description)
+        if f.interpretation and f.interpretation.description:
+            f.interpretation.description = _sanitize_finding_prose(f.interpretation.description)
+
+        # Hard rule: filter pure negative/disclaimer boilerplate from Key Findings
+        # (keep at least 1 finding if all are disclaimers).
+        if _is_negative_disclaimer_finding(f.title) and len(out.findings) > 1:
+            normalization_notes.append(
+                f"{ctx}: negative/disclaimer finding '{f.title}' moved out of key findings"
+            )
+            if f.conclusion and f.conclusion not in out.uncertainties:
+                out.uncertainties.append(f.conclusion)
+            dropped_count += 1
+            continue
+
         norm_title = re.sub(r"\s+", " ", (f.title or "").strip().lower())
         if norm_title and norm_title in seen_finding_titles:
             normalization_notes.append(f"{ctx}: duplicate finding '{f.title}' deduplicated")
