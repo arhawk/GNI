@@ -942,9 +942,13 @@ function DailyBrief({
                     w
                   ) : (
                     <>
-                      <strong>{String(w.observation_object || w.title || w.item || '观察项')}</strong>
-                      {w.trigger_condition ? (
-                        <div className="muted small">触发条件：{String(w.trigger_condition)}</div>
+                      <strong>
+                        {String(w.observation_object || w.title || w.item || w.signal || '观察项')}
+                      </strong>
+                      {w.trigger_condition || w.potential_trigger ? (
+                        <div className="muted small">
+                          触发条件：{String(w.trigger_condition || w.potential_trigger)}
+                        </div>
                       ) : null}
                     </>
                   )}

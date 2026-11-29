@@ -186,15 +186,48 @@ def api_outlook(
             raw_list = details.get("watchlist") or details.get("outlook_items") or outlook.get("watch_items") or []
             for idx, item in enumerate(raw_list):
                 if isinstance(item, dict):
+                    explicit_obj = (
+                        item.get("observation_object")
+                        or item.get("title")
+                        or item.get("item")
+                        or ""
+                    )
+                    signal_text = str(item.get("signal") or "").strip()
+                    monitor_list = item.get("what_to_monitor")
+                    monitor_str = (
+                        "；".join(str(x).strip() for x in monitor_list if str(x).strip())
+                        if isinstance(monitor_list, list)
+                        else ""
+                    )
                     items.append(
                         {
                             "id": f"outlook:{idx}",
-                            "observation_object": item.get("observation_object") or item.get("title") or item.get("item") or "观察项",
-                            "current_evidence": item.get("current_evidence") or item.get("summary") or "",
-                            "possible_development": item.get("possible_development") or item.get("conditional_development") or "",
-                            "trigger_condition": item.get("trigger_condition") or item.get("potential_trigger") or "",
-                            "alternative_scenario": item.get("alternative_scenario") or "",
-                            "uncertainty": item.get("uncertainty") or "待进一步证据验证",
+                            "observation_object": explicit_obj or signal_text or "观察项",
+                            "current_evidence": (
+                                item.get("current_evidence")
+                                or item.get("reasoning")
+                                or item.get("summary")
+                                or ""
+                            ),
+                            "possible_development": (
+                                item.get("possible_development")
+                                or item.get("conditional_development")
+                                or (signal_text if explicit_obj else "")
+                            ),
+                            "trigger_condition": (
+                                item.get("trigger_condition")
+                                or item.get("potential_trigger")
+                                or monitor_str
+                            ),
+                            "alternative_scenario": (
+                                item.get("alternative_scenario")
+                                or item.get("alternative_explanation")
+                                or ""
+                            ),
+                            "uncertainty": (
+                                item.get("uncertainty")
+                                or ("待后续跟踪核查" if item.get("kind") == "follow_up_question" else "待进一步证据验证")
+                            ),
                             "classification": item.get("classification") or "Outlook",
                             "related_events": item.get("related_events") or [],
                             "related_topics": item.get("related_topics") or [],
