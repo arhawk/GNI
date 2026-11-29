@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { ReportQualityGate, ReportWindowSpec } from '../../api'
 import { fmtDateTime } from '../StateBlocks'
 import { ReportExportBar } from './ReportViewChrome'
-import { QualityGateBanner, WindowSpecBadge } from './ReportVisualizations'
+import { WindowSpecBadge } from './ReportVisualizations'
 
 export function ReportHeader({
   cadence,
@@ -15,7 +15,6 @@ export function ReportHeader({
   generatedAt,
   coverageText,
   windowSpec,
-  qualityGate,
   controls,
 }: {
   cadence: 'daily' | 'weekly' | 'monthly'
@@ -56,7 +55,6 @@ export function ReportHeader({
       </div>
 
       <WindowSpecBadge spec={windowSpec ?? undefined} />
-      <QualityGateBanner gate={qualityGate ?? undefined} />
     </header>
   )
 }

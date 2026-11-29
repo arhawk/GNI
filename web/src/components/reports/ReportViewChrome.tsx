@@ -30,6 +30,16 @@ export function ReportExportBar({
           ? `/api/reports/monthly/package?format=markdown&end=${encodeURIComponent(selectedDate)}`
           : `/api/reports/monthly/package?format=markdown${selectedMonth ? `&month=${encodeURIComponent(selectedMonth)}` : ''}`
 
+  const handleExportPdf = () => {
+    const prevTitle = document.title
+    const suffix = period || selectedDate || selectedMonth || 'report'
+    document.title = `GNI_${cadence}_${suffix}`
+    window.print()
+    window.setTimeout(() => {
+      document.title = prevTitle
+    }, 300)
+  }
+
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '0.78rem' }}>
       <span className="muted">
@@ -40,15 +50,20 @@ export function ReportExportBar({
             : 'Monthly Strategic Review · 15–25 分钟长期结构演变'}
         {period ? ` · 周期 ${period}` : ''}
       </span>
-      <a
-        href={mdHref}
-        target="_blank"
-        rel="noreferrer"
-        className="gni-btn-secondary"
-        style={{ textDecoration: 'none' }}
-      >
-        导出 Markdown 简报
-      </a>
+      <div className="v2-no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <a
+          href={mdHref}
+          target="_blank"
+          rel="noreferrer"
+          className="gni-btn-secondary"
+          style={{ textDecoration: 'none' }}
+        >
+          导出 Markdown 简报
+        </a>
+        <button type="button" className="gni-btn-secondary" onClick={handleExportPdf}>
+          导出 PDF
+        </button>
+      </div>
     </div>
   )
 }

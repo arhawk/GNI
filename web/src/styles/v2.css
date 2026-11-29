@@ -646,3 +646,38 @@
     gap: 2px;
   }
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .v2-sidebar,
+  .v2-topbar,
+  .v2-mobile-backdrop,
+  .v2-no-print {
+    display: none !important;
+  }
+
+  .v2-shell {
+    display: block !important;
+  }
+
+  .v2-main-col,
+  .v2-main,
+  .v2-report-page {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  .v2-finding-card,
+  .v2-event-card,
+  .v2-metric-cell {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
