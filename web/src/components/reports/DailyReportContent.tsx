@@ -226,14 +226,106 @@ export function DailyReportContent({
           </div>
         )}
 
-        {changeAttribution?.summary_lines && changeAttribution.summary_lines.length > 1 && (
-          <div className="v2-finding-card">
-            <strong style={{ fontSize: '0.88rem' }}>变化归因摘要（确定性统计）</strong>
-            <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }} className="small">
-              {changeAttribution.summary_lines.map((line, idx) => (
-                <li key={idx}>{line}</li>
-              ))}
-            </ul>
+        {changeAttribution && (
+          <div className="gni-table-block">
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                marginBottom: '8px',
+              }}
+            >
+              <strong style={{ fontSize: '0.9rem' }}>变化归因与议题增量（确定性统计）</strong>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '0.82rem' }}>
+                <span>
+                  今日 <strong>{changeAttribution.article_count}</strong> 篇
+                </span>
+                <span
+                  style={{
+                    color:
+                      changeAttribution.delta_vs_yesterday > 0
+                        ? '#15803d'
+                        : changeAttribution.delta_vs_yesterday < 0
+                          ? '#b91c1c'
+                          : 'var(--ink-3)',
+                    fontWeight: 600,
+                  }}
+                >
+                  较昨日 {changeAttribution.delta_vs_yesterday >= 0 ? '+' : ''}
+                  {changeAttribution.delta_vs_yesterday} 篇
+                </span>
+                <span
+                  style={{
+                    color:
+                      changeAttribution.delta_vs_7d_avg > 0
+                        ? '#15803d'
+                        : changeAttribution.delta_vs_7d_avg < 0
+                          ? '#b91c1c'
+                          : 'var(--ink-3)',
+                    fontWeight: 600,
+                  }}
+                >
+                  较 7 日均值 {changeAttribution.delta_vs_7d_avg >= 0 ? '+' : ''}
+                  {changeAttribution.delta_vs_7d_avg.toFixed(1)} 篇
+                </span>
+              </div>
+            </div>
+            {(data.visualizations?.topic_delta?.items?.length ||
+              changeAttribution.top_contributing_topics?.length) ? (
+              <div className="gni-table-wrap">
+                <table className="gni-table">
+                  <thead>
+                    <tr>
+                      <th>议题（多标签允许重叠）</th>
+                      <th className="gni-num">今日篇数</th>
+                      <th className="gni-num">占当日比例</th>
+                      <th className="gni-num">较昨日变化</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(data.visualizations?.topic_delta?.items?.length
+                      ? data.visualizations.topic_delta.items.slice(0, 8).map((item) => ({
+                          label: item.topic,
+                          count: item.article_count,
+                          delta: item.delta,
+                        }))
+                      : (changeAttribution.top_contributing_topics || []).map((t) => ({
+                          label: t.label_zh || t.topic_id,
+                          count: t.article_count,
+                          delta: null as number | null,
+                        }))
+                    ).map((row) => {
+                      const share =
+                        changeAttribution.article_count > 0
+                          ? `${((row.count / changeAttribution.article_count) * 100).toFixed(1)}%`
+                          : '—'
+                      const d = row.delta
+                      const deltaColor =
+                        typeof d === 'number'
+                          ? d > 0
+                            ? '#15803d'
+                            : d < 0
+                              ? '#b91c1c'
+                              : 'var(--ink-3)'
+                          : 'var(--ink-3)'
+                      return (
+                        <tr key={row.label}>
+                          <td>{row.label}</td>
+                          <td className="gni-num">{row.count}</td>
+                          <td className="gni-num">{share}</td>
+                          <td className="gni-num" style={{ color: deltaColor, fontWeight: 600 }}>
+                            {typeof d === 'number' ? `${d > 0 ? '+' : ''}${d}` : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
           </div>
         )}
 

@@ -208,25 +208,82 @@ export function StanceStackedBar({
   const negPct = ((d.negative_rate ?? 0) * 100).toFixed(1)
   const covPct = d.stance_coverage_rate != null ? `${(d.stance_coverage_rate * 100).toFixed(1)}%` : '—'
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <h4 className="text-sm font-semibold text-slate-800">{data?.title ?? '涉华立场分布'}</h4>
-        <span className="text-[11px] text-slate-500">覆盖率 {covPct}</span>
+    <div style={{ padding: '4px 0' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          gap: '8px',
+          marginBottom: '10px',
+        }}
+      >
+        <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 600, color: 'var(--ink, #0f172a)' }}>
+          {data?.title ?? '涉华立场分布'}
+        </h4>
+        <span className="muted small">覆盖率 {covPct}</span>
       </div>
-      <div className="mt-3 flex h-4 w-full overflow-hidden rounded-full bg-slate-100">
-        <div className="bg-emerald-500" style={{ width: `${posPct}%` }} title={`正面 ${posPct}% (${d.positive_count} 篇)`} />
-        <div className="bg-slate-400" style={{ width: `${neuPct}%` }} title={`中性 ${neuPct}% (${d.neutral_count} 篇)`} />
-        <div className="bg-rose-500" style={{ width: `${negPct}%` }} title={`负面 ${negPct}% (${d.negative_count} 篇)`} />
+      <div
+        role="img"
+        aria-label={`正面 ${posPct}%，中性 ${neuPct}%，负面 ${negPct}%`}
+        style={{
+          display: 'flex',
+          height: '14px',
+          width: '100%',
+          overflow: 'hidden',
+          borderRadius: '999px',
+          background: 'var(--bg-subtle, #f1f5f9)',
+          border: '1px solid var(--line, #e2e8f0)',
+        }}
+      >
+        <div
+          style={{ width: `${posPct}%`, background: '#16a34a', transition: 'width 0.25s ease' }}
+          title={`正面 ${posPct}% (${d.positive_count} 篇)`}
+        />
+        <div
+          style={{ width: `${neuPct}%`, background: '#94a3b8', transition: 'width 0.25s ease' }}
+          title={`中性 ${neuPct}% (${d.neutral_count} 篇)`}
+        />
+        <div
+          style={{ width: `${negPct}%`, background: '#dc2626', transition: 'width 0.25s ease' }}
+          title={`负面 ${negPct}% (${d.negative_count} 篇)`}
+        />
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs text-slate-700">
-        <span>正面 {posPct}% ({d.positive_count})</span>
-        <span>中性 {neuPct}% ({d.neutral_count})</span>
-        <span>负面 {negPct}% ({d.negative_count})</span>
-        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+      <div
+        style={{
+          marginTop: '10px',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '12px',
+          fontSize: '0.82rem',
+          color: 'var(--ink-2, #334155)',
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#15803d', fontWeight: 500 }}>
+          <i style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', background: '#16a34a' }} />
+          正面 {posPct}% ({d.positive_count})
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#475569' }}>
+          <i style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', background: '#94a3b8' }} />
+          中性 {neuPct}% ({d.neutral_count})
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#b91c1c', fontWeight: 500 }}>
+          <i style={{ display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', background: '#dc2626' }} />
+          负面 {negPct}% ({d.negative_count})
+        </span>
+        <span
+          style={{
+            borderRadius: '4px',
+            background: 'var(--bg-subtle, #f1f5f9)',
+            padding: '2px 7px',
+            fontSize: '0.76rem',
+            color: 'var(--ink-3, #64748b)',
+          }}
+        >
           Unclassified: {d.unclassified_count}（不计入比例分母）
         </span>
       </div>
-      {data?.caption && <p className="mt-2 text-[11px] text-slate-500">{data.caption}</p>}
     </div>
   )
 }
