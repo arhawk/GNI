@@ -1,10 +1,12 @@
 import { Link } from 'react-router-dom'
+import { fmtDateTime } from '../StateBlocks'
 import './tables.css'
 
 export type EventRiskRow = {
   event_id: string
   title: string
   href?: string
+  event_time?: string | null
   primary_country?: string | null
   source_bucket_zh?: string | null
   source_bucket?: string | null
@@ -14,7 +16,12 @@ export type EventRiskRow = {
   sentiment_n?: number
   risk_level?: string
   sectors?: Array<{ id: string; label: string }>
-  coverage?: { article_count?: number; country_count?: number; source_count?: number }
+  coverage?: {
+    article_count?: number
+    country_count?: number
+    source_count?: number
+    countries?: string[]
+  }
   anomaly?: { flagged?: boolean; reasons?: string[] }
 }
 
@@ -57,6 +64,9 @@ export function EventRiskTable({ events }: { events: EventRiskRow[] }) {
                     <Link to={ev.href || `/events/${ev.event_id}`}>
                       <strong>{ev.title}</strong>
                     </Link>
+                    <div className="muted small">
+                      事件时间：{ev.event_time ? fmtDateTime(ev.event_time) : '时间未知'}
+                    </div>
                     {tags.length > 0 && (
                       <div>
                         {tags.map((t) => (
@@ -75,7 +85,11 @@ export function EventRiskTable({ events }: { events: EventRiskRow[] }) {
                       <>
                         <strong>{ev.coverage.article_count} 篇</strong>
                         <div className="muted small">
-                          {ev.coverage.country_count ?? 0} 国 · {ev.coverage.source_count ?? 0} 源
+                          {ev.coverage.country_count ?? 0} 国
+                          {(ev.coverage.countries || []).length > 0
+                            ? ` (${(ev.coverage.countries || []).join(', ')})`
+                            : ''}{' '}
+                          · {ev.coverage.source_count ?? 0} 源
                         </div>
                       </>
                     ) : (

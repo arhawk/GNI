@@ -28,7 +28,20 @@ import {
   fetchDashboard,
   type DashboardPayload,
 } from '../apiV2'
-import { DashboardBriefSections, PeriodExecutiveOverview } from '../components/reports/DashboardBriefSections'
+import { useEvidenceDrawer } from '../components/EvidenceContext'
+import {
+  ClassificationBadge as IntelClassificationBadge,
+  fmtDateTime,
+  StanceBar,
+} from '../components/StateBlocks'
+import {
+  EvidenceRefButtons,
+  filterNewAnalyticalInferences,
+  filterNewObservedFacts,
+  mergeDailyEvents,
+  VolumeTrendStrip,
+} from '../components/reports/DailySectionHelpers'
+import { ExecutiveOverview, PeriodExecutiveOverview } from '../components/reports/ExecutiveOverview'
 import {
   CuratedEvidencePanel,
   ReportExportBar,
@@ -85,6 +98,8 @@ export function ReportsPage() {
   const calendarAnchorRef = useRef<HTMLDivElement | null>(null)
   const [data, setData] = useState<DailyReport | null>(null)
   const [dashboardData, setDashboardData] = useState<DashboardPayload | null>(null)
+  const [dashboardLoading, setDashboardLoading] = useState(false)
+  const [dashboardFailed, setDashboardFailed] = useState(false)
   const [period, setPeriod] = useState<PeriodReport | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
@@ -120,6 +135,8 @@ export function ReportsPage() {
     setAnalyzeError(null)
     setData(null)
     setDashboardData(null)
+    setDashboardLoading(false)
+    setDashboardFailed(false)
     setPeriod(null)
     if (tab === 'daily') {
       fetchDailyReport(selectedDate)
@@ -137,9 +154,17 @@ export function ReportsPage() {
           setData(payload)
         })
         .catch((e: Error) => setError(e.message))
+      setDashboardLoading(true)
       fetchDashboard(selectedDate, 14)
-        .then((dash) => setDashboardData(dash))
-        .catch(() => setDashboardData(null))
+        .then((dash) => {
+          setDashboardData(dash)
+          setDashboardFailed(false)
+        })
+        .catch(() => {
+          setDashboardData(null)
+          setDashboardFailed(true)
+        })
+        .finally(() => setDashboardLoading(false))
       return
     }
     const loader =
@@ -250,6 +275,8 @@ export function ReportsPage() {
         <DailyBrief
           data={data}
           dashboardData={dashboardData}
+          dashboardLoading={dashboardLoading}
+          dashboardFailed={dashboardFailed}
           selectedDate={selectedDate}
           analyzing={analyzing}
           analyzeError={analyzeError}
@@ -749,6 +776,8 @@ function PeriodBrief({
 function DailyBrief({
   data,
   dashboardData,
+  dashboardLoading,
+  dashboardFailed,
   selectedDate,
   analyzing,
   analyzeError,
@@ -759,6 +788,8 @@ function DailyBrief({
 }: {
   data: DailyReport
   dashboardData: DashboardPayload | null
+  dashboardLoading: boolean
+  dashboardFailed: boolean
   selectedDate: string
   analyzing: boolean
   analyzeError: string | null
@@ -767,6 +798,7 @@ function DailyBrief({
   showCoverageDetail: boolean
   setShowCoverageDetail: (v: boolean) => void
 }) {
+  const { openEvidence } = useEvidenceDrawer()
   const s = data.sections
   const summary = s.summary
   const nar = data.narratives || {}
@@ -776,6 +808,35 @@ function DailyBrief({
   const risk = summary.risk_banner
   const assessments = data.assessments || {}
   const assessmentsMeta = data.assessments_meta
+
+  // Dashboard B supplement (priority: data.assessments.overall_situation_assessment > dashboardData.executive_assessment)
+  const dashAssess = dashboardData?.executive_assessment
+  const hasPrimaryExecAssessment = Boolean(assessments.overall_situation_assessment)
+  const dashFallbackFindings = !hasPrimaryExecAssessment ? (dashAssess?.key_findings || []) : []
+  const dashWatchItems = dashAssess?.watch_items || []
+
+  // Dashboard C supplement (global stance bar + 14d trend; V1StatsBlock remains the single country/board/topic breakdown)
+  const globalStance = s.v1_stats?.global
+  const dashStanceDist = dashboardData?.executive_overview?.stance_distribution
+  const topicOverlapNote = dashboardData?.global_attention?.topic_overlap_note
+
+  // Dashboard D merge (strictly keyed by event_id; report fields take priority, dashboard fills missing fields & unique events)
+  const mergedEvents = useMemo(
+    () => mergeDailyEvents(s.major_events || [], dashboardData?.key_developments || []),
+    [s.major_events, dashboardData?.key_developments],
+  )
+
+  // Dashboard E merge (strict Fact vs Inference separation with exact-key dedup)
+  const outlookAssessment = assessments.outlook_assessment || assessments.risk_signal_assessment
+  const extraObservedFacts = useMemo(
+    () => filterNewObservedFacts(s.anomalies || [], dashboardData?.emerging_signals?.observed_facts || []),
+    [s.anomalies, dashboardData?.emerging_signals?.observed_facts],
+  )
+  const extraAnalyticalInferences = useMemo(
+    () => filterNewAnalyticalInferences(dashboardData?.emerging_signals?.analytical_inferences || [], outlookAssessment),
+    [dashboardData?.emerging_signals?.analytical_inferences, outlookAssessment],
+  )
+  const totalFactCount = (s.anomalies || []).length + extraObservedFacts.length
 
   return (
     <div className="daily-brief daily-brief-v4">
@@ -792,7 +853,11 @@ function DailyBrief({
         <p className="callout">{data.disclaimer}</p>
       </header>
 
-      {dashboardData && <DashboardBriefSections data={dashboardData} trendDays={14} />}
+      <ExecutiveOverview
+        overview={dashboardData?.executive_overview}
+        loading={dashboardLoading}
+        failed={dashboardFailed}
+      />
 
       <section className="brief-section">
         <h2>1 · 全局态势与综合研判（Global Situation &amp; Intelligence Judgment）</h2>
@@ -808,7 +873,7 @@ function DailyBrief({
         <div className={`risk-banner ${risk?.has_high_risk ? 'hot' : 'calm'}`} style={{ marginTop: '0.6rem' }}>
           规则关键词初筛：{risk?.text || nar.risk || '—'}
         </div>
-        {assessments.overall_situation_assessment ? (
+        {hasPrimaryExecAssessment ? (
           <details style={{ marginTop: '0.5rem' }}>
             <summary className="muted small">查看规则基线摘要（置信度：{summary.confidence || '—'}）</summary>
             <p className="brief-lede">{summary.judgment_text || nar.executive || summary.overview_text}</p>
@@ -823,7 +888,9 @@ function DailyBrief({
           </details>
         ) : (
           <>
-            <p className="brief-lede">{summary.judgment_text || nar.executive || summary.overview_text}</p>
+            <p className="brief-lede">
+              {summary.judgment_text || nar.executive || summary.overview_text || dashAssess?.overall_situation}
+            </p>
             {summary.confidence && (
               <p className="muted small">规则研判置信度：{summary.confidence}</p>
             )}
@@ -835,13 +902,103 @@ function DailyBrief({
                 </li>
               ))}
             </ol>
+            {dashFallbackFindings.length > 0 && (
+              <div style={{ marginTop: '0.75rem' }}>
+                <div className="muted small" style={{ marginBottom: '0.35rem' }}>
+                  补充结构化发现（来源：dashboard executive_assessment）
+                </div>
+                {dashFallbackFindings.slice(0, 5).map((f, idx) => (
+                  <div key={idx} className="intel-finding-item">
+                    <div className="intel-header-row">
+                      <strong>{f.title || `发现 ${idx + 1}`}</strong>
+                      <IntelClassificationBadge kind={f.classification} />
+                    </div>
+                    <p className="small" style={{ margin: '0.35rem 0 0' }}>
+                      {f.statement || f.summary}
+                    </p>
+                    <EvidenceRefButtons refs={f.evidence_refs} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {dashAssess?.evidence_refs && dashAssess.evidence_refs.length > 0 && (
+              <EvidenceRefButtons refs={dashAssess.evidence_refs} />
+            )}
           </>
+        )}
+
+        {dashWatchItems.length > 0 && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <div className="intel-header-row" style={{ marginBottom: '0.3rem' }}>
+              <strong style={{ fontSize: '0.9rem' }}>重点观察项（Watch Items）</strong>
+              <Link to="/outlook" className="muted small">
+                查看完整展望与观察清单 →
+              </Link>
+            </div>
+            <ul className="event-list">
+              {dashWatchItems.slice(0, 4).map((w, idx) => (
+                <li key={idx}>
+                  {typeof w === 'string' ? (
+                    w
+                  ) : (
+                    <>
+                      <strong>{String(w.observation_object || w.title || w.item || '观察项')}</strong>
+                      {w.trigger_condition ? (
+                        <div className="muted small">触发条件：{String(w.trigger_condition)}</div>
+                      ) : null}
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </section>
 
       <section className="brief-section">
-        <h2>2 · 涉华报道量与对华立场分布</h2>
+        <div className="intel-header-row">
+          <h2 style={{ margin: 0 }}>2 · 涉华报道量与对华立场分布</h2>
+          <div className="intel-chip-row" style={{ margin: 0 }}>
+            <Link to="/countries" className="muted small">
+              多国对比 →
+            </Link>
+            <Link to="/topics" className="muted small">
+              进入议题分析 →
+            </Link>
+            <Link to="/stance" className="muted small">
+              进入情感与立场分析 →
+            </Link>
+          </div>
+        </div>
+
+        {(globalStance || dashStanceDist) && (
+          <div style={{ marginTop: '0.7rem', marginBottom: '0.75rem' }}>
+            <div className="intel-header-row" style={{ marginBottom: '0.35rem' }}>
+              <strong style={{ fontSize: '0.88rem' }}>
+                整体对华立场分布（target: {dashStanceDist?.target || 'china_mainland'}）
+              </strong>
+            </div>
+            <StanceBar
+              positiveRate={globalStance?.positive_rate ?? dashStanceDist?.positive_rate ?? null}
+              neutralRate={globalStance?.neutral_rate ?? dashStanceDist?.neutral_rate ?? null}
+              negativeRate={globalStance?.negative_rate ?? dashStanceDist?.negative_rate ?? null}
+            />
+            {dashStanceDist?.denominator_note && (
+              <p className="muted small" style={{ marginTop: '0.3rem', marginBottom: 0 }}>
+                {dashStanceDist.denominator_note}
+              </p>
+            )}
+          </div>
+        )}
+
+        <VolumeTrendStrip series={dashboardData?.global_attention?.volume_trend} trendDays={14} />
+
         {s.v1_stats && <V1StatsBlock v1={s.v1_stats} />}
+        {topicOverlapNote && (
+          <p className="muted small" style={{ marginTop: '-0.5rem' }}>
+            {topicOverlapNote}
+          </p>
+        )}
         {stats?.media_type_counts_zh && (
           <p className="muted small">
             媒体类型：
@@ -854,14 +1011,19 @@ function DailyBrief({
 
       <section className="brief-section">
         <div className="brief-section-head">
-          <h2>3 · 当日重点事件（深度解读 + 风险表）</h2>
-          <p className="muted small">主国｜媒体类型｜标题与叙事｜覆盖｜对华立场｜风险；异动行左侧红条提示</p>
+          <div className="intel-header-row" style={{ width: '100%' }}>
+            <h2 style={{ margin: 0 }}>3 · 当日重点事件（深度解读 + 风险表）</h2>
+            <Link to="/events" className="muted small">
+              全部事件 →
+            </Link>
+          </div>
+          <p className="muted small">主国｜媒体类型｜标题与事件时间｜覆盖｜对华立场｜风险；异动行左侧红条提示</p>
         </div>
         <EventInterpretationCards
           assessment={assessments.event_analysis}
           heading="当日重点事件分析卡（发生了什么 / 背景 / 为何关注 / 各国差异 / 后续观察）"
         />
-        <EventRiskTable events={s.major_events || []} />
+        <EventRiskTable events={mergedEvents} />
         {(s.secondary_events || []).length > 0 && (
           <details className="secondary-events">
             <summary className="muted small">次要 / 弱对华相关事件（{s.secondary_events!.length}）</summary>
@@ -895,39 +1057,102 @@ function DailyBrief({
           </div>
         )}
         <button type="button" className="linkish" onClick={() => setShowCoverageDetail(!showCoverageDetail)}>
-          {showCoverageDetail ? '收起事件证据明细' : '展开事件证据 / 覆盖明细'}
+          {showCoverageDetail ? '收起事件证据明细' : `展开事件证据 / 覆盖明细（${mergedEvents.length}）`}
         </button>
         {showCoverageDetail &&
-          (s.major_events || []).slice(0, 5).map((ev) => (
+          mergedEvents.slice(0, 6).map((ev) => (
             <article key={`d-${ev.event_id}`} className="event-card">
-              <h3>
-                <Link to={ev.href || `/events/${ev.event_id}`}>{ev.title}</Link>
-              </h3>
-              <p className="muted small">{ev.overview_text}</p>
-              <ul className="event-list">
-                {(ev.evidence || []).slice(0, 4).map((evi) => (
-                  <li key={evi.article_id} className="muted small">
-                    [{evi.country_id}] {evi.title} · {evi.sentiment}/{evi.stance}
-                  </li>
-                ))}
-              </ul>
+              <div className="intel-header-row">
+                <h3 style={{ margin: 0 }}>
+                  <Link to={ev.href || `/events/${ev.event_id}`}>{ev.title}</Link>
+                </h3>
+                {ev.event_type && <span className="intel-badge">{ev.event_type}</span>}
+              </div>
+              <div className="muted small" style={{ marginTop: '0.25rem' }}>
+                事件时间：{ev.event_time ? fmtDateTime(ev.event_time) : '时间未知'} ·{' '}
+                {ev.coverage?.article_count ?? ev.evidence.length} 篇 ·{' '}
+                {ev.coverage?.country_count ?? (ev.coverage?.countries?.length || 0)} 国
+                {(ev.coverage?.countries || []).length > 0
+                  ? ` (${(ev.coverage?.countries || []).join(', ')})`
+                  : ''}
+                {ev.coverage?.source_count != null ? ` · ${ev.coverage.source_count} 家媒体` : ''}
+              </div>
+              {ev.overview_text && <p className="muted small">{ev.overview_text}</p>}
+              {ev.evidence.length > 0 ? (
+                <div className="intel-chip-row">
+                  {ev.evidence.slice(0, 4).map((evi) => (
+                    <button
+                      key={evi.article_id}
+                      type="button"
+                      className="intel-ev-btn"
+                      onClick={() => openEvidence(evi.article_id)}
+                    >
+                      {evi.country_id ? `[${evi.country_id}] ` : ''}
+                      {(evi.title || evi.article_id).slice(0, 32)}
+                      {evi.stance ? ` · ${evi.stance}` : ''}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted small">暂无代表文章证据</p>
+              )}
             </article>
           ))}
       </section>
 
       <section className="brief-section">
-        <h2>4 · 舆情异动解释与明日监测重点</h2>
-        <OutlookSignalsPanel
-          assessment={assessments.outlook_assessment || assessments.risk_signal_assessment}
-          heading="异动解释与明日监测优先级（Anomaly Explanation & Tomorrow's Priorities）"
-        />
-        <details style={{ marginTop: '0.5rem' }} open={!assessments.outlook_assessment && !assessments.risk_signal_assessment}>
+        <div className="intel-header-row">
+          <h2 style={{ margin: 0 }}>4 · 舆情异动解释与明日监测重点</h2>
+          <Link to="/narratives" className="muted small">
+            叙事追踪 →
+          </Link>
+        </div>
+
+        {/* Inference / Outlook zone */}
+        <div style={{ marginTop: '0.65rem' }}>
+          <OutlookSignalsPanel
+            assessment={outlookAssessment}
+            heading="异动解释与明日监测优先级（Anomaly Explanation & Tomorrow's Priorities）"
+          />
+          {extraAnalyticalInferences.length > 0 && (
+            <div style={{ marginTop: '0.65rem' }}>
+              <h3 style={{ margin: '0 0 0.4rem', fontSize: '0.92rem' }}>
+                <IntelClassificationBadge kind="Inference" /> 分析推断与待验证风险信号（{extraAnalyticalInferences.length}）
+              </h3>
+              {extraAnalyticalInferences.slice(0, 5).map((item, idx) => (
+                <div key={idx} className="intel-finding-item">
+                  <div className="intel-header-row">
+                    <strong>{String(item.title || '推断信号')}</strong>
+                    <IntelClassificationBadge kind={String(item.classification || 'Inference')} />
+                  </div>
+                  <div className="muted small" style={{ marginTop: '0.25rem' }}>
+                    {String(item.statement || item.summary || item.conclusion || '')}
+                  </div>
+                  {Array.isArray(item.evidence_refs) && (
+                    <EvidenceRefButtons refs={item.evidence_refs as never} />
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {!outlookAssessment && extraAnalyticalInferences.length === 0 && (
+            <p className="muted small" style={{ marginTop: '0.5rem' }}>
+              暂无模型推断与条件性展望信号（运行 AI 情报解读后自动展示）。
+            </p>
+          )}
+        </div>
+
+        {/* Fact / Rule signals zone */}
+        <details style={{ marginTop: '0.75rem' }} open={!outlookAssessment}>
           <summary className="muted small">
-            查看规则异动与信号明细（{(s.anomalies || []).length}）
+            <IntelClassificationBadge kind="Fact" /> 已观察到的事实与规则异动明细（{totalFactCount}）
           </summary>
-          <ul className="event-list">
+          <ul className="event-list" style={{ marginTop: '0.45rem' }}>
             {(s.anomalies || []).map((a, idx) => (
-              <li key={String(a.id || a.event_id || a.title || idx)} className={a.kind === 'event_anomaly' ? 'row-anomaly-item' : undefined}>
+              <li
+                key={`anom-${String(a.id || a.event_id || a.title || idx)}`}
+                className={a.kind === 'event_anomaly' ? 'row-anomaly-item' : undefined}
+              >
                 <span className={`sev sev-${a.severity === 'high' || a.risk_level === 'high' ? 'high' : 'medium'}`}>
                   {String(a.kind || 'signal')}
                 </span>{' '}
@@ -937,7 +1162,16 @@ function DailyBrief({
                 </div>
               </li>
             ))}
-            {(s.anomalies || []).length === 0 && <li className="muted">当日无显著异动</li>}
+            {extraObservedFacts.slice(0, 5).map((f, idx) => (
+              <li key={`fact-${idx}`}>
+                <span className={`sev sev-${f.severity === 'high' ? 'high' : 'medium'}`}>
+                  {String(f.kind || 'rule_signal')}
+                </span>{' '}
+                <strong>{String(f.title || f.statement || '规则信号')}</strong>
+                <div className="muted small">{String(f.summary || '')}</div>
+              </li>
+            ))}
+            {totalFactCount === 0 && <li className="muted">当日无显著规则异动事实</li>}
           </ul>
         </details>
       </section>
