@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import type { PeriodReport, V1StatRow, V1StatsByScope } from '../../api'
+import type { PeriodReport, V1StatsByScope } from '../../api'
 import {
   CrossCountryAnalysisBlock,
   EventInterpretationCards,
@@ -8,11 +8,9 @@ import {
   StanceAnalysisBlock,
   TopicTrendAnalysisBlock,
 } from '../narrative'
-import { StanceMatrixTable } from '../tables/StanceMatrixTable'
 import { EventHeatCard, type EventHeatData } from './EventHeatCard'
 import { EventSummaryCard, type EventSummaryItem } from './EventSummaryCard'
 import { ExecutiveJudgmentPanel } from './ExecutiveJudgmentPanel'
-import { KeyMetricsStrip } from './KeyMetricsStrip'
 import {
   adaptPeriodMetrics,
   collectDeduplicatedFindings,
@@ -21,7 +19,7 @@ import {
 } from './reportAdapter'
 import { ReportMethodologyAccordion } from './ReportMethodologyAccordion'
 import { ResearchFindingCard } from './ResearchFindingCard'
-import { StanceStackedBar, TrendLineChart } from './ReportVisualizations'
+import { ReportingOverviewSection } from './ReportingOverviewSection'
 
 export function MonthlyReportContent({
   data,
@@ -95,7 +93,6 @@ export function MonthlyReportContent({
   const topicShareChange = Array.isArray(sections.topic_share_change)
     ? (sections.topic_share_change as Array<Record<string, unknown>>)
     : []
-  const countryRows = ((v1.countries || []) as V1StatRow[]).filter((c) => c.article_count > 0)
   const srcConc = (sections.source_concentration || {}) as Record<string, unknown>
   const newCountries = Array.isArray(sections.new_countries)
     ? (sections.new_countries as string[])
@@ -120,27 +117,31 @@ export function MonthlyReportContent({
         onRetryFailed={onRetryFailed}
       />
 
-      {/* 2. Monthly Overview */}
-      <section className="v2-section" aria-label="Monthly Overview">
-        <div className="v2-section-head">
-          <h2 className="v2-section-title">2 · Monthly Overview（月度概览与长期基线）</h2>
-          <Link to={`/explorer/trends?from=${encodeURIComponent(returnPath)}`} className="small">
-            历史趋势分析 →
-          </Link>
-        </div>
+      {/* 2. Reporting Overview */}
+      <ReportingOverviewSection
+        sectionNumber={2}
+        periodLabel="本月"
+        returnPath={returnPath}
+        metrics={metrics}
+        trend={data.visualizations?.trend_line}
+        global={g}
+        countries={v1.countries || []}
+        boards={v1.boards || []}
+        topics={v1.topics || []}
+      />
 
-        <KeyMetricsStrip items={metrics} />
-
-        {data.visualizations?.trend_line && (
-          <div className="v2-finding-card">
-            <TrendLineChart data={data.visualizations.trend_line} />
+      {/* 3. Judgment Review */}
+      {verifiedRows.length > 0 && (
+        <section className="v2-section" aria-label="Judgment Review">
+          <div className="v2-section-head">
+            <h2 className="v2-section-title">3 · Judgment Review（历史研判验证与修正）</h2>
+            <Link to={`/explorer/trends?from=${encodeURIComponent(returnPath)}`} className="small">
+              历史趋势分析 →
+            </Link>
           </div>
-        )}
 
-        {verifiedRows.length > 0 && (
           <div className="v2-finding-card">
-            <strong style={{ fontSize: '0.88rem' }}>历史研判验证与修正（Judgment Review）</strong>
-            <div className="gni-table-wrap" style={{ marginTop: '6px' }}>
+            <div className="gni-table-wrap">
               <table className="gni-table">
                 <thead>
                   <tr>
@@ -163,13 +164,13 @@ export function MonthlyReportContent({
               </table>
             </div>
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
-      {/* 3. Structural Topic Dynamics */}
+      {/* 4. Structural Topic Dynamics */}
       <section className="v2-section" aria-label="Structural Topic Dynamics">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">3 · Structural Topic Dynamics（结构性议题动态）</h2>
+          <h2 className="v2-section-title">4 · Structural Topic Dynamics（结构性议题动态）</h2>
           <Link to={`/explorer/topics?from=${encodeURIComponent(returnPath)}`} className="small">
             进入议题分析 →
           </Link>
@@ -210,26 +211,23 @@ export function MonthlyReportContent({
         )}
       </section>
 
-      {/* 4. Country & Media Landscape */}
+      {/* 5. Country & Media Landscape */}
       <section className="v2-section" aria-label="Country and Media Landscape">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">4 · Country &amp; Media Landscape（国别与媒体格局）</h2>
+          <h2 className="v2-section-title">5 · Country &amp; Media Landscape（国别与媒体格局）</h2>
           <Link to={`/explorer/countries?from=${encodeURIComponent(returnPath)}`} className="small">
             进入国家比较 →
           </Link>
         </div>
-        {countryRows.length > 0 && (
-          <StanceMatrixTable dimensionLabel="信源所属国家" rows={countryRows} />
-        )}
         {assessments.country_comparison && (
           <CrossCountryAnalysisBlock assessment={assessments.country_comparison} />
         )}
       </section>
 
-      {/* 5. Major Events Review */}
+      {/* 6. Major Events Review */}
       <section className="v2-section" aria-label="Major Events Review">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">5 · Major Events Review（月度重大事件回顾）</h2>
+          <h2 className="v2-section-title">6 · Major Events Review（月度重大事件回顾）</h2>
           <Link to={`/explorer/events?from=${encodeURIComponent(returnPath)}`} className="small">
             查看全部事件 →
           </Link>
@@ -260,10 +258,10 @@ export function MonthlyReportContent({
         )}
       </section>
 
-      {/* 6. Narrative Evolution */}
+      {/* 7. Narrative Evolution */}
       <section className="v2-section" aria-label="Narrative Evolution">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">6 · Narrative Evolution（叙事演变）</h2>
+          <h2 className="v2-section-title">7 · Narrative Evolution（叙事演变）</h2>
           <Link to={`/explorer/narratives?from=${encodeURIComponent(returnPath)}`} className="small">
             进入叙事聚类视图 →
           </Link>
@@ -283,28 +281,23 @@ export function MonthlyReportContent({
         )}
       </section>
 
-      {/* 7. Sentiment & Stance Dynamics */}
+      {/* 8. Sentiment & Stance Dynamics */}
       <section className="v2-section" aria-label="Sentiment and Stance Dynamics">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">7 · Sentiment &amp; Stance Dynamics（情感与对华立场长期动态）</h2>
+          <h2 className="v2-section-title">8 · Sentiment &amp; Stance Dynamics（情感与对华立场长期动态）</h2>
           <Link to={`/explorer/stance?from=${encodeURIComponent(returnPath)}`} className="small">
             进入立场核查 →
           </Link>
         </div>
-        {data.visualizations?.stance_stacked && (
-          <div className="v2-finding-card">
-            <StanceStackedBar data={data.visualizations.stance_stacked} />
-          </div>
-        )}
         {assessments.sentiment_stance_analysis && (
           <StanceAnalysisBlock assessment={assessments.sentiment_stance_analysis} />
         )}
       </section>
 
-      {/* 8. Strategic Research Implications */}
+      {/* 9. Strategic Research Implications */}
       <section className="v2-section" aria-label="Strategic Research Implications">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">8 · Strategic Research Implications（战略研究含义）</h2>
+          <h2 className="v2-section-title">9 · Strategic Research Implications（战略研究含义）</h2>
           <span className="v2-section-sub">区分结构性观察与条件性假设</span>
         </div>
         {strategicFindings.length > 0 ? (
@@ -322,10 +315,10 @@ export function MonthlyReportContent({
         )}
       </section>
 
-      {/* 9. Next Month Watchlist */}
+      {/* 10. Next Month Watchlist */}
       <section id="watchlist" className="v2-section" aria-label="Next Month Watchlist">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">9 · Next Month Watchlist（下月重点观察清单）</h2>
+          <h2 className="v2-section-title">10 · Next Month Watchlist（下月重点观察清单）</h2>
           <Link to="/alerts" className="small">
             查看信号与预警 →
           </Link>
@@ -341,7 +334,7 @@ export function MonthlyReportContent({
         )}
       </section>
 
-      {/* 10. Methodology & Limitations */}
+      {/* 11. Methodology & Limitations */}
       <section className="v2-section" aria-label="Methodology and Limitations">
         <ReportMethodologyAccordion
           methodologyVersion={data.methodology_version}

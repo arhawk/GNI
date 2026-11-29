@@ -295,7 +295,7 @@ export function adaptDailyMetrics(data: DailyReport): MetricItemVM[] {
       sub: `较昨日 ${formatDelta(deltaY)} · 较7日均 ${formatDelta(delta7)}`,
     },
     {
-      label: '立场覆盖率 (Stance Coverage)',
+      label: '立场覆盖率',
       value: formatPctValue(g?.stance_coverage_rate),
       sub: `已分类 ${classified} · Unclassified ${unclassified}`,
     },
@@ -377,7 +377,7 @@ export function adaptPeriodMetrics(data: PeriodReport, cadence: 'weekly' | 'mont
             : '文章级去重统计',
     },
     {
-      label: '立场覆盖率 (Stance Coverage)',
+      label: '立场覆盖率',
       value: formatPctValue(g?.stance_coverage_rate),
       sub: `已分类 ${classified} · Unclassified ${unclassified}`,
     },

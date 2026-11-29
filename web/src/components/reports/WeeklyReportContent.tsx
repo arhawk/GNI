@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import type { PeriodReport, V1StatRow, V1StatsByScope } from '../../api'
+import type { PeriodReport, V1StatsByScope } from '../../api'
 import {
   CrossCountryAnalysisBlock,
   EventInterpretationCards,
@@ -8,11 +8,9 @@ import {
   StanceAnalysisBlock,
   TopicTrendAnalysisBlock,
 } from '../narrative'
-import { StanceMatrixTable } from '../tables/StanceMatrixTable'
 import { EventHeatCard, type EventHeatData } from './EventHeatCard'
 import { EventSummaryCard, type EventSummaryItem } from './EventSummaryCard'
 import { ExecutiveJudgmentPanel } from './ExecutiveJudgmentPanel'
-import { KeyMetricsStrip } from './KeyMetricsStrip'
 import {
   adaptPeriodMetrics,
   collectDeduplicatedFindings,
@@ -21,7 +19,7 @@ import {
 } from './reportAdapter'
 import { ReportMethodologyAccordion } from './ReportMethodologyAccordion'
 import { ResearchFindingCard } from './ResearchFindingCard'
-import { StanceStackedBar, TrendLineChart } from './ReportVisualizations'
+import { ReportingOverviewSection } from './ReportingOverviewSection'
 
 export function WeeklyReportContent({
   data,
@@ -106,7 +104,6 @@ export function WeeklyReportContent({
   const topicShareChange = Array.isArray(sections.topic_share_change)
     ? (sections.topic_share_change as Array<Record<string, unknown>>)
     : []
-  const countryRows = ((v1.countries || []) as V1StatRow[]).filter((c) => c.article_count > 0)
   const srcConc = (sections.source_concentration || {}) as Record<string, unknown>
   const newCountries = Array.isArray(sections.new_countries)
     ? (sections.new_countries as string[])
@@ -127,20 +124,25 @@ export function WeeklyReportContent({
         onRetryFailed={onRetryFailed}
       />
 
-      <KeyMetricsStrip items={metrics} />
+      {/* 2. Reporting Overview */}
+      <ReportingOverviewSection
+        sectionNumber={2}
+        periodLabel="本周"
+        returnPath={returnPath}
+        metrics={metrics}
+        trend={data.visualizations?.trend_line}
+        global={g}
+        countries={v1.countries || []}
+        boards={v1.boards || []}
+        topics={v1.topics || []}
+      />
 
-      {/* 2. Weekly Changes */}
+      {/* 3. Weekly Changes */}
       <section className="v2-section" aria-label="Weekly Changes">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">2 · Weekly Changes（本周变化与核心发现）</h2>
+          <h2 className="v2-section-title">3 · Weekly Changes（本周变化与核心发现）</h2>
           <span className="v2-section-sub">本周 vs 上周等长窗口对比</span>
         </div>
-
-        {data.visualizations?.trend_line && (
-          <div className="v2-finding-card">
-            <TrendLineChart data={data.visualizations.trend_line} />
-          </div>
-        )}
 
         {changeFindings.length > 0 ? (
           <div className="v2-findings-list">
@@ -157,10 +159,10 @@ export function WeeklyReportContent({
         )}
       </section>
 
-      {/* 3. Major Event Evolution */}
+      {/* 4. Major Event Evolution */}
       <section className="v2-section" aria-label="Major Event Evolution">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">3 · Major Event Evolution（重点事件演进）</h2>
+          <h2 className="v2-section-title">4 · Major Event Evolution（重点事件演进）</h2>
           <Link to={`/explorer/events?from=${encodeURIComponent(returnPath)}`} className="small">
             浏览全部事件 →
           </Link>
@@ -223,26 +225,23 @@ export function WeeklyReportContent({
         )}
       </section>
 
-      {/* 4. Country & Media Framing */}
+      {/* 5. Country & Media Framing */}
       <section className="v2-section" aria-label="Country and Media Framing">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">4 · Country &amp; Media Framing（跨国媒体框架比较）</h2>
+          <h2 className="v2-section-title">5 · Country &amp; Media Framing（跨国媒体框架比较）</h2>
           <Link to={`/explorer/countries?from=${encodeURIComponent(returnPath)}`} className="small">
             进入国家比较视图 →
           </Link>
         </div>
-        {countryRows.length > 0 && (
-          <StanceMatrixTable dimensionLabel="信源所属国家" rows={countryRows} />
-        )}
         {assessments.country_comparison && (
           <CrossCountryAnalysisBlock assessment={assessments.country_comparison} />
         )}
       </section>
 
-      {/* 5. Topic and Narrative Dynamics */}
+      {/* 6. Topic and Narrative Dynamics */}
       <section className="v2-section" aria-label="Topic and Narrative Dynamics">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">5 · Topic and Narrative Dynamics（议题与叙事动态）</h2>
+          <h2 className="v2-section-title">6 · Topic and Narrative Dynamics（议题与叙事动态）</h2>
           <div style={{ display: 'flex', gap: '12px', fontSize: '0.8rem' }}>
             <Link to={`/explorer/topics?from=${encodeURIComponent(returnPath)}`}>议题分析 →</Link>
             <Link to={`/explorer/narratives?from=${encodeURIComponent(returnPath)}`}>叙事分析 →</Link>
@@ -284,28 +283,23 @@ export function WeeklyReportContent({
         )}
       </section>
 
-      {/* 6. Sentiment & Stance */}
+      {/* 7. Sentiment & Stance */}
       <section className="v2-section" aria-label="Sentiment and Stance">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">6 · Sentiment &amp; Stance（情感与对华立场）</h2>
+          <h2 className="v2-section-title">7 · Sentiment &amp; Stance（情感与对华立场）</h2>
           <Link to={`/explorer/stance?from=${encodeURIComponent(returnPath)}`} className="small">
             进入立场核查视图 →
           </Link>
         </div>
-        {data.visualizations?.stance_stacked && (
-          <div className="v2-finding-card">
-            <StanceStackedBar data={data.visualizations.stance_stacked} />
-          </div>
-        )}
         {assessments.sentiment_stance_analysis && (
           <StanceAnalysisBlock assessment={assessments.sentiment_stance_analysis} />
         )}
       </section>
 
-      {/* 7. Research Implications */}
+      {/* 8. Research Implications */}
       <section className="v2-section" aria-label="Research Implications">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">7 · Research Implications（研究含义与条件性判断）</h2>
+          <h2 className="v2-section-title">8 · Research Implications（研究含义与条件性判断）</h2>
           <span className="v2-section-sub">明确区分观察与潜在研究关联</span>
         </div>
         {implicationFindings.length > 0 ? (
@@ -323,10 +317,10 @@ export function WeeklyReportContent({
         )}
       </section>
 
-      {/* 8. Next Week Watchlist */}
+      {/* 9. Next Week Watchlist */}
       <section id="watchlist" className="v2-section" aria-label="Next Week Watchlist">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">8 · Next Week Watchlist（下周重点观察清单）</h2>
+          <h2 className="v2-section-title">9 · Next Week Watchlist（下周重点观察清单）</h2>
           <Link to="/alerts" className="small">
             查看信号与预警 →
           </Link>
@@ -342,7 +336,7 @@ export function WeeklyReportContent({
         )}
       </section>
 
-      {/* 9. Methodology & Limitations */}
+      {/* 10. Methodology & Limitations */}
       <section className="v2-section" aria-label="Methodology and Limitations">
         <ReportMethodologyAccordion
           methodologyVersion={data.methodology_version}

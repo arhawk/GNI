@@ -3,10 +3,8 @@ import { Link } from 'react-router-dom'
 import type { DailyReport } from '../../api'
 import { EventInterpretationCards } from '../narrative/EventInterpretationCards'
 import { formatDomainLabel } from '../narrative/IntelligenceHeader'
-import { StanceMatrixTable } from '../tables/StanceMatrixTable'
 import { EventSummaryCard, type EventSummaryItem } from './EventSummaryCard'
 import { ExecutiveJudgmentPanel } from './ExecutiveJudgmentPanel'
-import { KeyMetricsStrip } from './KeyMetricsStrip'
 import {
   adaptDailyMetrics,
   adaptDailyWatchlist,
@@ -16,8 +14,7 @@ import {
 } from './reportAdapter'
 import { ReportMethodologyAccordion } from './ReportMethodologyAccordion'
 import { ResearchFindingCard } from './ResearchFindingCard'
-import { SharePieChart } from './SharePieChart'
-import { StanceStackedBar, TrendLineChart } from './ReportVisualizations'
+import { ReportingOverviewSection } from './ReportingOverviewSection'
 
 function timeCertaintyMeta(tc?: string): { text: string; cls: string } {
   switch ((tc || '').toLowerCase()) {
@@ -184,10 +181,6 @@ export function DailyReportContent({
 
   const changeAttribution = s.change_attribution
   const v1Prev = (s as unknown as { v1_stats_prev?: typeof s.v1_stats }).v1_stats_prev
-  const countryRows = (s.v1_stats?.countries || []).filter((c) => c.article_count > 0)
-  const boardRows = (s.v1_stats?.boards || []).filter((b) => b.article_count > 0)
-  const allTopicRows = (s.v1_stats?.topics || []).filter((t) => t.article_count > 0)
-  const topicRows = allTopicRows.slice(0, 8)
 
   return (
     <>
@@ -206,10 +199,34 @@ export function DailyReportContent({
         onRetryFailed={onRetryFailed}
       />
 
-      {/* 2. Key Findings */}
+      {/* 2. Reporting Overview */}
+      <ReportingOverviewSection
+        sectionNumber={2}
+        periodLabel="当日"
+        returnPath={returnPath}
+        metrics={metrics}
+        trend={{
+          title: '近 14 日涉华报道量趋势（Article Count · published_at）',
+          series: trendSeries,
+          caption:
+            changeAttribution?.summary_lines?.[0] ||
+            '按发布时间（published_at）去重统计；用于对比当日报道量与近期基准。',
+        }}
+        global={g}
+        countries={s.v1_stats?.countries || []}
+        boards={s.v1_stats?.boards || []}
+        topics={s.v1_stats?.topics || []}
+        prev={{
+          countries: v1Prev?.countries,
+          boards: v1Prev?.boards,
+          topics: v1Prev?.topics,
+        }}
+      />
+
+      {/* 3. Key Findings */}
       <section className="v2-section" aria-label="Key Findings">
         <div className="v2-section-head">
-          <h2 className="v2-section-title">2 · Key Findings（关键发现）</h2>
+          <h2 className="v2-section-title">3 · Key Findings（关键发现）</h2>
           <span className="v2-section-sub">
             结论前置 · 严格区分 Observation / Interpretation / Hypothesis
           </span>
@@ -224,7 +241,7 @@ export function DailyReportContent({
         ) : (
           <div className="v2-finding-card">
             <p className="muted small" style={{ margin: 0 }}>
-              当日尚未生成深度 AI 关键发现（或无高重要性新增变化）。上方确定性总体判断与下方统计概览仍可独立审阅；点击“生成 AI 综合研判”可补充多维归因。
+              当日尚未生成深度 AI 关键发现（或无高重要性新增变化）。上方确定性总体判断与统计概览仍可独立审阅；点击“生成 AI 综合研判”可补充多维归因。
             </p>
             {(s.summary?.top_changes || []).length > 0 && (
               <ul style={{ margin: '6px 0 0', paddingLeft: '18px' }}>
@@ -235,139 +252,6 @@ export function DailyReportContent({
                 ))}
               </ul>
             )}
-          </div>
-        )}
-      </section>
-
-      {/* 3. Reporting Overview */}
-      <section className="v2-section" aria-label="Reporting Overview">
-        <div className="v2-section-head">
-          <h2 className="v2-section-title">3 · Reporting Overview（报道概览与基准对比）</h2>
-          <div style={{ display: 'flex', gap: '12px', fontSize: '0.8rem' }}>
-            <Link to={`/explorer/countries?from=${encodeURIComponent(returnPath)}`}>国家比较 →</Link>
-            <Link to={`/explorer/topics?from=${encodeURIComponent(returnPath)}`}>议题分布 →</Link>
-            <Link to={`/explorer/stance?from=${encodeURIComponent(returnPath)}`}>立场核查 →</Link>
-          </div>
-        </div>
-
-        <KeyMetricsStrip items={metrics} />
-
-        {trendSeries.length > 0 && (
-          <div className="v2-finding-card">
-            <TrendLineChart
-              data={{
-                type: 'trend_line',
-                title: '近 14 日涉华报道量趋势（Article Count · published_at）',
-                series: trendSeries,
-                caption:
-                  changeAttribution?.summary_lines?.[0] ||
-                  '按发布时间（published_at）去重统计；用于对比当日报道量与近期基准。',
-              }}
-            />
-          </div>
-        )}
-
-        {g && (
-          <div className="v2-finding-card">
-            <StanceStackedBar
-              data={{
-                type: 'stance_stacked',
-                title: '当日媒体自身对华立场分布（target = china_mainland）',
-                caption:
-                  'Unclassified 保留在总文章数中，但不进入正/中/负比例分母；引述对象观点不继承为媒体自身立场。',
-                data: {
-                  article_count: g.article_count,
-                  positive_count: g.positive_count,
-                  neutral_count: g.neutral_count,
-                  negative_count: g.negative_count,
-                  unclassified_count: g.unclassified_count,
-                  positive_rate: g.positive_rate,
-                  neutral_rate: g.neutral_rate,
-                  negative_rate: g.negative_rate,
-                  stance_coverage_rate: g.stance_coverage_rate,
-                },
-              }}
-            />
-          </div>
-        )}
-
-        {(countryRows.length > 0 || boardRows.length > 0 || allTopicRows.length > 0) && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-              gap: '12px',
-            }}
-          >
-            <SharePieChart
-              title="信源所属国家报道占比"
-              items={countryRows.map((r) => ({
-                label: r.label_zh || r.scope_id,
-                value: r.article_count,
-              }))}
-              maxSlices={6}
-            />
-            <SharePieChart
-              title="四大板块报道占比"
-              items={boardRows.map((r) => ({
-                label: r.label_zh || r.scope_id,
-                value: r.article_count,
-              }))}
-              maxSlices={4}
-            />
-            <SharePieChart
-              title="15 个议题报道占比"
-              items={allTopicRows.map((r) => ({
-                label: r.label_zh || r.scope_id,
-                value: r.article_count,
-              }))}
-              maxSlices={6}
-            />
-          </div>
-        )}
-
-        {countryRows.length > 0 && (
-          <StanceMatrixTable
-            dimensionLabel="信源所属国家"
-            rows={countryRows}
-            prevRows={v1Prev?.countries}
-          />
-        )}
-
-        {boardRows.length > 0 && (
-          <StanceMatrixTable
-            dimensionLabel="四大板块（板块间允许重叠）"
-            rows={boardRows}
-            prevRows={v1Prev?.boards}
-          />
-        )}
-
-        {allTopicRows.length > 0 && (
-          <StanceMatrixTable
-            dimensionLabel="15 个议题（允许跨议题重叠）"
-            rows={allTopicRows}
-            prevRows={v1Prev?.topics}
-          />
-        )}
-
-        {topicRows.length > 0 && (
-          <div className="v2-finding-card">
-            <div className="v2-finding-header" style={{ justifyContent: 'space-between' }}>
-              <strong style={{ fontSize: '0.88rem' }}>当日活跃议题（多标签允许重叠）</strong>
-              <span className="muted small">同一文章可命中多个议题，议题数之和不等于全球去重总量</span>
-            </div>
-            <div className="gni-ev-chips">
-              {topicRows.map((t) => (
-                <Link
-                  key={t.scope_id}
-                  to={`/explorer/articles?topic=${encodeURIComponent(t.scope_id)}&from=${encodeURIComponent(returnPath)}`}
-                  className="gni-ev-chip"
-                >
-                  <span>{t.label_zh || t.scope_id}</span>
-                  <span className="gni-ev-chip-kind">{t.article_count} 篇</span>
-                </Link>
-              ))}
-            </div>
           </div>
         )}
       </section>
