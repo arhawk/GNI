@@ -43,6 +43,42 @@ RESEARCH_DOMAINS: tuple[str, ...] = (
 
 StanceLabelV1 = Literal["Positive", "Neutral", "Negative", "Unclassified"]
 ExpressionOwner = Literal["media", "quoted_actor", "unclear"]
+UNCLASSIFIED_REASONS: tuple[str, ...] = (
+    "TARGET_UNCLEAR",
+    "INSUFFICIENT_CONTENT",
+    "NO_CLEAR_MEDIA_STANCE",
+    "MIXED_STANCE",
+    "QUOTE_ONLY",
+    "EXTRACTION_FAILURE",
+    "MODEL_OUTPUT_INVALID",
+    "LOW_CONFIDENCE",
+)
+UnclassifiedReason = Literal[
+    "TARGET_UNCLEAR",
+    "INSUFFICIENT_CONTENT",
+    "NO_CLEAR_MEDIA_STANCE",
+    "MIXED_STANCE",
+    "QUOTE_ONLY",
+    "EXTRACTION_FAILURE",
+    "MODEL_OUTPUT_INVALID",
+    "LOW_CONFIDENCE",
+]
+VOICE_SOURCE_TYPES: tuple[str, ...] = (
+    "media_voice",
+    "government_official",
+    "expert",
+    "company",
+    "other_media",
+    "other_source",
+)
+VoiceSourceType = Literal[
+    "media_voice",
+    "government_official",
+    "expert",
+    "company",
+    "other_media",
+    "other_source",
+]
 NarrativeAttribution = Literal["mention", "quote", "support", "refute", "unclear"]
 EventRelationType = Literal[
     "new_event_candidate",
@@ -162,6 +198,8 @@ class ArticleStanceContract(BaseModel):
     target: str = "china_mainland"
     stance_label: StanceLabelV1 = "Unclassified"
     expression_owner: ExpressionOwner = "unclear"
+    voice_sources: list[VoiceSourceType] = Field(default_factory=list)
+    unclassified_reason: UnclassifiedReason | None = None
     evidence_refs: list[str] = Field(default_factory=list)
     confidence: float = 0.0
     reasoning: str = ""
@@ -180,6 +218,47 @@ class ArticleStanceContract(BaseModel):
         if raw in {"quoted_actor", "quoted", "quote", "interviewee", "third_party", "cited"}:
             return "quoted_actor"
         return "unclear"
+
+    @field_validator("unclassified_reason", mode="before")
+    @classmethod
+    def _v_unclassified_reason(cls, v: Any) -> str | None:
+        if v is None:
+            return None
+        norm = str(v).strip().upper().replace(" ", "_").replace("-", "_")
+        return norm if norm in UNCLASSIFIED_REASONS else None
+
+    @field_validator("voice_sources", mode="before")
+    @classmethod
+    def _v_voice_sources(cls, v: Any) -> list[str]:
+        if not isinstance(v, list):
+            return []
+        alias = {
+            "media": "media_voice",
+            "media_voice": "media_voice",
+            "outlet": "media_voice",
+            "editorial": "media_voice",
+            "government": "government_official",
+            "government_official": "government_official",
+            "official": "government_official",
+            "expert": "expert",
+            "analyst": "expert",
+            "scholar": "expert",
+            "company": "company",
+            "corporate": "company",
+            "firm": "company",
+            "other_media": "other_media",
+            "other_source": "other_source",
+            "other": "other_source",
+        }
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in v:
+            key = str(item or "").strip().lower().replace(" ", "_").replace("-", "_")
+            mapped = alias.get(key)
+            if mapped and mapped not in seen:
+                seen.add(mapped)
+                out.append(mapped)
+        return out
 
 
 class ArticleNarrativeContract(BaseModel):

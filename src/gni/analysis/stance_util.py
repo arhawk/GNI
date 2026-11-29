@@ -11,6 +11,18 @@ V1_ANALYSIS_SCHEMA_VERSION = "article_analysis_v1.0"
 V1_COMPATIBLE_SCHEMA_VERSIONS = frozenset({"article_analysis_v1.0", "article_analysis_v1.1"})
 VALID_V1_STANCES = frozenset({"Positive", "Neutral", "Negative"})
 UNCLASSIFIED_STANCE = "Unclassified"
+VALID_UNCLASSIFIED_REASONS = frozenset(
+    {
+        "TARGET_UNCLEAR",
+        "INSUFFICIENT_CONTENT",
+        "NO_CLEAR_MEDIA_STANCE",
+        "MIXED_STANCE",
+        "QUOTE_ONLY",
+        "EXTRACTION_FAILURE",
+        "MODEL_OUTPUT_INVALID",
+        "LOW_CONFIDENCE",
+    }
+)
 
 
 def extract_v1_expression_owner(
@@ -56,6 +68,30 @@ def extract_v1_china_stance(
     if label in VALID_V1_STANCES:
         return label
     return UNCLASSIFIED_STANCE
+
+
+def extract_v1_unclassified_reason(
+    structured: dict[str, Any] | None,
+    schema_version: str | None = None,
+) -> str | None:
+    """Return canonical unclassified_reason when effective V1 stance is Unclassified."""
+    if extract_v1_china_stance(structured, schema_version=schema_version) != UNCLASSIFIED_STANCE:
+        return None
+    if not isinstance(structured, dict):
+        return "MODEL_OUTPUT_INVALID"
+    sv = schema_version or structured.get("schema_version")
+    if sv not in V1_COMPATIBLE_SCHEMA_VERSIONS:
+        return "MODEL_OUTPUT_INVALID"
+    cs = structured.get("china_stance")
+    if not isinstance(cs, dict):
+        return "MODEL_OUTPUT_INVALID"
+    raw = str(cs.get("unclassified_reason") or "").strip().upper().replace(" ", "_").replace("-", "_")
+    if raw in VALID_UNCLASSIFIED_REASONS:
+        return raw
+    owner = str(cs.get("expression_owner") or "").strip().lower()
+    if owner == "quoted_actor":
+        return "QUOTE_ONLY"
+    return None
 
 
 def extract_v1_stance_evidence(

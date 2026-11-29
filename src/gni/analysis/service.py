@@ -178,6 +178,8 @@ def analyze_article(
                         "target": "china_mainland",
                         "stance_label": "Unclassified",
                         "expression_owner": "unclear",
+                        "voice_sources": [],
+                        "unclassified_reason": "TARGET_UNCLEAR",
                         "stance_confidence": 0.0,
                         "stance_evidence": [],
                         "reasoning": "Not China-related (L2 gate).",
@@ -430,14 +432,53 @@ def validate_and_enrich_article_intelligence(
     if owner not in {"media", "quoted_actor", "unclear"}:
         owner = "unclear"
     cs["expression_owner"] = owner
-    cs.setdefault("target", "china_mainland")
+    cs["target"] = "china_mainland"
     stance_label = str(cs.get("stance_label") or "Unclassified")
-    if owner == "quoted_actor" and stance_label in {"Positive", "Neutral", "Negative"}:
+    if owner == "quoted_actor":
         flags.append("quoted_actor_stance_excluded_from_media")
         needs_review = True
     if stance_label in {"Positive", "Negative"} and not any(x.get("validated") for x in aligned_stance_ev):
         flags.append("directional_stance_missing_verified_evidence")
         needs_review = True
+
+    raw_u_reason = cs.get("unclassified_reason")
+    u_reason = (
+        str(raw_u_reason).strip().upper().replace(" ", "_").replace("-", "_")
+        if raw_u_reason
+        else None
+    )
+    valid_u_reasons = {
+        "TARGET_UNCLEAR",
+        "INSUFFICIENT_CONTENT",
+        "NO_CLEAR_MEDIA_STANCE",
+        "MIXED_STANCE",
+        "QUOTE_ONLY",
+        "EXTRACTION_FAILURE",
+        "MODEL_OUTPUT_INVALID",
+        "LOW_CONFIDENCE",
+    }
+    if u_reason not in valid_u_reasons:
+        u_reason = None
+
+    is_extraction_failure = article.quality_status in {"fetch_failed", "processing_failed", "insufficient_text"} or not text.strip()
+    is_headline_stub = "— Source domain:" in text and len(text.strip()) < 260
+    if owner == "quoted_actor":
+        u_reason = u_reason or "QUOTE_ONLY"
+    elif stance_label == "Unclassified":
+        if u_reason is None:
+            if is_extraction_failure:
+                u_reason = "EXTRACTION_FAILURE"
+            elif len(text.strip()) < 120 or is_headline_stub:
+                u_reason = "INSUFFICIENT_CONTENT"
+            elif relevance.relevance_level in {"none", "uncertain"}:
+                u_reason = "TARGET_UNCLEAR"
+            elif float(cs.get("stance_confidence") or 0.0) < 0.45 and aligned_stance_ev:
+                u_reason = "LOW_CONFIDENCE"
+            else:
+                u_reason = "NO_CLEAR_MEDIA_STANCE"
+    else:
+        u_reason = None
+    cs["unclassified_reason"] = u_reason
     structured["china_stance"] = cs
 
     # 4. Compute ArticleQualityContract
@@ -446,7 +487,7 @@ def validate_and_enrich_article_intelligence(
         ext_q = "insufficient"
         flags.append("short_or_missing_body")
         needs_review = True
-    elif article.quality_status == "rss_stub":
+    elif article.quality_status in {"rss_stub", "processed_stub"}:
         ext_q = "stub"
         flags.append("rss_stub_only")
     elif article.quality_status in {"fetch_failed", "processing_failed"}:
@@ -565,6 +606,8 @@ def validate_and_enrich_article_intelligence(
                 target=str(cs.get("target") or "china_mainland"),
                 stance_label=stance_label if stance_label in {"Positive", "Neutral", "Negative", "Unclassified"} else "Unclassified",
                 expression_owner=owner,
+                voice_sources=cs.get("voice_sources") if isinstance(cs.get("voice_sources"), list) else [],
+                unclassified_reason=cs.get("unclassified_reason"),
                 evidence_refs=stance_ev_refs,
                 confidence=cs.get("stance_confidence", 0.0),
                 reasoning=str(cs.get("reasoning") or ""),

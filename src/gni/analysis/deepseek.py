@@ -18,6 +18,7 @@ from gni.analysis.relevance import RELEVANCE_WEIGHT_VERSION, RelevanceAssessment
 from gni.core.config import Settings, get_settings
 from gni.core.contracts import (
     ARTICLE_INTELLIGENCE_VERSION,
+    UNCLASSIFIED_REASONS,
     ArticleEntityContract,
     ArticleEventCandidateContract,
     ArticleNarrativeContract,
@@ -27,7 +28,7 @@ from gni.metrics.taxonomy_v1 import boards_for_topics, normalize_topic_ids, taxo
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "deepseek_analyze_v1.2"
+PROMPT_VERSION = "deepseek_analyze_v1.3"
 
 
 def _actor_key_choices() -> str:
@@ -36,8 +37,50 @@ def _actor_key_choices() -> str:
 
 def _action_key_choices() -> str:
     return ", ".join(allowed_action_keys())
+
+
 _VALID_STANCE_LABELS = {"Positive", "Neutral", "Negative", "Unclassified"}
 _VALID_OWNERS = {"media", "quoted_actor", "unclear"}
+_VALID_UNCLASSIFIED_REASONS = frozenset(UNCLASSIFIED_REASONS)
+_VOICE_SOURCE_ALIASES = {
+    "media": "media_voice",
+    "media_voice": "media_voice",
+    "outlet": "media_voice",
+    "editorial": "media_voice",
+    "government": "government_official",
+    "government_official": "government_official",
+    "official": "government_official",
+    "expert": "expert",
+    "analyst": "expert",
+    "scholar": "expert",
+    "company": "company",
+    "corporate": "company",
+    "firm": "company",
+    "other_media": "other_media",
+    "other_source": "other_source",
+    "other": "other_source",
+}
+
+
+def _normalize_unclassified_reason(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    norm = str(raw).strip().upper().replace(" ", "_").replace("-", "_")
+    return norm if norm in _VALID_UNCLASSIFIED_REASONS else None
+
+
+def _normalize_voice_sources(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        key = str(item or "").strip().lower().replace(" ", "_").replace("-", "_")
+        mapped = _VOICE_SOURCE_ALIASES.get(key)
+        if mapped and mapped not in seen:
+            seen.add(mapped)
+            out.append(mapped)
+    return out
 
 
 @dataclass
@@ -191,19 +234,42 @@ class DeepSeekLLMProvider(BaseLLMProvider):
         prompt = (
             f"schema_version={SCHEMA_VERSION} intel_version={ARTICLE_INTELLIGENCE_VERSION} "
             f"taxonomy={TAXONOMY_VERSION} prompt_version={prompt_version}\n"
-            f"Analyze ONLY China-related content and return ONLY valid JSON.\n"
+            f"Analyze ONLY Mainland China-related content and return ONLY valid JSON.\n"
             f"Rules (GNI Statistical Methodology V1.0 & Intelligence V2.0):\n"
             f"1. Multi-label topics_v1 MUST be based on article body/spans (never title-only). "
             f"An article may match 0, 1, or multiple topics across boards.\n"
-            f"2. Evaluate china_stance toward Mainland China (target='china_mainland'). "
-            f"Keep Sentiment and Stance independent. MUST set expression_owner to one of: "
-            f"'media' (outlet's own framing/editorial voice), 'quoted_actor' (primarily quoted interviewee/official), "
-            f"or 'unclear'. Never treat a quoted speaker's view as the media's own stance.\n"
-            f"3. stance_label MUST be one of: Positive, Neutral, Negative, Unclassified. "
-            f"If mixed without clear dominance, purely quoted without editorial stance, or insufficient evidence, "
-            f"set stance_label='Unclassified' and analysis_status='unclassified'.\n"
-            f"4. Include stance_evidence as a list of objects with 'quote' copied VERBATIM from the provided text.\n"
-            f"5. Extract narratives[] (frame, claim, actor, target, attribution in [mention,quote,support,refute,unclear], "
+            f"2. Evaluate china_stance strictly toward Mainland China (target='china_mainland'). "
+            f"Keep Sentiment and Stance independent. Follow this 5-step procedure:\n"
+            f"   Step 1 (Target Identification): Confirm there is substantive Mainland China content in the body "
+            f"(not merely another country, a local non-political Hong Kong incident, a consumer coupon/promo, or a headline-only stub). "
+            f"If Mainland China is absent/unclear -> stance_label='Unclassified', unclassified_reason='TARGET_UNCLEAR'. "
+            f"If only a headline/fragment without usable body text -> stance_label='Unclassified', unclassified_reason='INSUFFICIENT_CONTENT'.\n"
+            f"   Step 2 (Voice Attribution): Identify voice_sources present from "
+            f"[media_voice, government_official, expert, company, other_media, other_source]. "
+            f"Set expression_owner='media' when the outlet provides its own narrative, framing, or objective news reporting "
+            f"(including routine factual wire reports that relay official statements in neutral journalistic framing). "
+            f"Set expression_owner='quoted_actor' ONLY when the China-related content is exclusively a third-party quote/opinion "
+            f"with no independent media reporting frame. Otherwise set 'unclear'.\n"
+            f"   Step 3 (Stance Evidence Extraction): Copy verbatim stance_evidence quotes from the provided text "
+            f"showing the media's positive, negative, or neutral factual framing.\n"
+            f"   Step 4 (Overall Stance Classification): Classify stance_label into exactly one of:\n"
+            f"     - Positive: Media's own voice clearly expresses affirmation, support, praise, or positive evaluation of Mainland China.\n"
+            f"     - Neutral: Media primarily presents objective facts, routine reporting, information relay, or balanced multi-sided coverage without clear pro- or anti-China inclination.\n"
+            f"     - Negative: Media's own voice clearly expresses criticism, opposition, skepticism, accusation, or negative evaluation of Mainland China.\n"
+            f"     - Unclassified: Evidence is insufficient for reliable classification, target is unclear, strictly third-party quote without media framing, or mixed without dominant direction.\n"
+            f"   Strict guardrails:\n"
+            f"     * Do NOT treat Unclassified as 'no emotion': objective factual reporting without emotion is Neutral (expression_owner='media'), NOT Unclassified.\n"
+            f"     * Do NOT use Neutral as a default when body text is missing or Mainland China is not actually discussed.\n"
+            f"     * Do NOT automatically classify negative events/outcomes (court rulings, accidents, tariffs, disputes) as Negative media stance.\n"
+            f"     * Do NOT automatically classify positive events/facts as Positive media stance.\n"
+            f"     * Do NOT inherit a quoted third party's opinion as the media's own stance.\n"
+            f"     * Do NOT misclassify criticism of other countries, private companies, or individuals as Negative stance toward Mainland China.\n"
+            f"   Step 5 (Confidence & Validation): Set stance_confidence in [0,1]. "
+            f"When stance_label=='Unclassified', MUST set unclassified_reason to one of: "
+            f"TARGET_UNCLEAR, INSUFFICIENT_CONTENT, NO_CLEAR_MEDIA_STANCE, MIXED_STANCE, QUOTE_ONLY, "
+            f"EXTRACTION_FAILURE, MODEL_OUTPUT_INVALID, LOW_CONFIDENCE. "
+            f"When stance_label is Positive/Neutral/Negative, set unclassified_reason=null.\n"
+            f"3. Extract narratives[] (frame, claim, actor, target, attribution in [mention,quote,support,refute,unclear], "
             f"tone, quote, confidence), key entities[] (entity_id, canonical_name, entity_type, mentions, roles), "
             f"and event_candidates[] (event_relation in [new_event_candidate,existing_event_update,background_reference,unrelated], "
             f"actor, action, object, event_time=null unless explicitly stated in text, location, summary, confidence). "
@@ -211,8 +277,9 @@ class DeepSeekLLMProvider(BaseLLMProvider):
             f"For each event_candidate also set actor_key to the code matching the actor, chosen ONLY from "
             f"[{_actor_key_choices()}], and action_key to the code matching the action, chosen ONLY from "
             f"[{_action_key_choices()}]. Use null when no listed code fits. Codes must be used verbatim.\n"
-            f"Required JSON keys: topics_v1, china_stance ({{target, stance_label, expression_owner, stance_confidence, "
-            f"stance_evidence, reasoning, analysis_status}}), sentiment ({{label, sentiment_target, confidence, reasoning}}), "
+            f"Required JSON keys: topics_v1, china_stance ({{target, stance_label, expression_owner, voice_sources, "
+            f"unclassified_reason, stance_confidence, stance_evidence, reasoning, analysis_status}}), "
+            f"sentiment ({{label, sentiment_target, confidence, reasoning}}), "
             f"narratives, entities, event_candidates, stances, framing, summary.\n"
             f"{taxonomy_prompt_block()}\n"
             f"Title: {article.get('title')}\n"
@@ -237,10 +304,11 @@ class DeepSeekLLMProvider(BaseLLMProvider):
         parsed["topics_v1"] = valid_topics
         parsed["boards_v1"] = boards_for_topics(valid_topics)
 
-        # Validate V1.0/V2.0 china_stance (target + expression_owner)
+        # Validate V1.0/V2.0 china_stance (target + expression_owner + voice_sources + unclassified_reason)
         raw_cs = parsed.get("china_stance") if isinstance(parsed.get("china_stance"), dict) else {}
         raw_label = str(raw_cs.get("stance_label") or "").strip()
-        label = raw_label if raw_label in _VALID_STANCE_LABELS else "Unclassified"
+        invalid_label = raw_label not in _VALID_STANCE_LABELS
+        label = raw_label if not invalid_label else "Unclassified"
         raw_owner = str(raw_cs.get("expression_owner") or "unclear").strip().lower()
         if raw_owner in {"outlet", "editorial", "author"}:
             owner = "media"
@@ -248,16 +316,34 @@ class DeepSeekLLMProvider(BaseLLMProvider):
             owner = "quoted_actor"
         else:
             owner = raw_owner if raw_owner in _VALID_OWNERS else "unclear"
+        voice_sources = _normalize_voice_sources(raw_cs.get("voice_sources"))
         ev = raw_cs.get("stance_evidence") if isinstance(raw_cs.get("stance_evidence"), list) else []
         try:
             conf = float(raw_cs.get("stance_confidence", 0.0))
         except (TypeError, ValueError):
             conf = 0.0
+        conf = max(0.0, min(1.0, conf))
+
+        unclassified_reason = _normalize_unclassified_reason(raw_cs.get("unclassified_reason"))
+        if invalid_label:
+            unclassified_reason = "MODEL_OUTPUT_INVALID"
+        elif owner == "quoted_actor":
+            # Pure quoted_actor cannot be treated as media stance; mark QUOTE_ONLY
+            label = "Unclassified"
+            unclassified_reason = unclassified_reason or "QUOTE_ONLY"
+        elif label == "Unclassified":
+            if unclassified_reason is None:
+                unclassified_reason = "LOW_CONFIDENCE" if (conf < 0.45 and ev) else "NO_CLEAR_MEDIA_STANCE"
+        else:
+            unclassified_reason = None
+
         parsed["china_stance"] = {
-            "target": str(raw_cs.get("target") or "china_mainland"),
+            "target": "china_mainland",
             "stance_label": label,
             "expression_owner": owner,
-            "stance_confidence": max(0.0, min(1.0, conf)),
+            "voice_sources": voice_sources,
+            "unclassified_reason": unclassified_reason,
+            "stance_confidence": conf,
             "stance_evidence": ev,
             "reasoning": str(raw_cs.get("reasoning") or "").strip(),
             "analysis_status": "classified" if label in {"Positive", "Neutral", "Negative"} else "unclassified",
@@ -411,8 +497,32 @@ def analyze_with_fallback(
             result.setdefault("relevance_weight_version", RELEVANCE_WEIGHT_VERSION)
             tokens = min(settings.per_article_token_limit, max(100, (len(spans_text) // 4) + 800))
             return result, "deepseek", settings.llm_model, tokens, est
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             logger.exception("DeepSeek analyze failed; falling back to heuristic")
+            fallback = build_structured_analysis(
+                language=language,
+                title=title,
+                content_clean=content_clean,
+                l2_matched_entities=l2_matched_entities,
+                spans=spans,
+                relevance=relevance,
+            )
+            if isinstance(exc, ValueError):
+                fallback["china_stance"] = {
+                    "target": "china_mainland",
+                    "stance_label": "Unclassified",
+                    "expression_owner": "unclear",
+                    "voice_sources": [],
+                    "unclassified_reason": "MODEL_OUTPUT_INVALID",
+                    "stance_confidence": 0.0,
+                    "stance_evidence": [],
+                    "reasoning": f"DeepSeek output invalid: {exc}",
+                    "analysis_status": "unclassified",
+                    "model_version": settings.llm_model,
+                    "prompt_version": PROMPT_VERSION,
+                }
+                return fallback, "deepseek_fallback", settings.llm_model, 0, 0.0
+            return fallback, "heuristic", "heuristic_v1.0", 0, 0.0
 
     result = build_structured_analysis(
         language=language,

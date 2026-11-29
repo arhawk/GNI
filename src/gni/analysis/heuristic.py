@@ -151,11 +151,29 @@ def _china_stance_v1(
     prompt_version: str = PROMPT_VERSION,
 ) -> dict[str, Any]:
     """Article-level China-related stance (Positive/Neutral/Negative or Unclassified)."""
-    if level in {"none", "uncertain"} or not valid_spans or not (body_text or "").strip():
+    cleaned = (body_text or "").strip()
+    if level in {"none", "uncertain"}:
         return {
             "target": "china_mainland",
             "stance_label": "Unclassified",
             "expression_owner": "unclear",
+            "voice_sources": [],
+            "unclassified_reason": "TARGET_UNCLEAR",
+            "stance_confidence": 0.0,
+            "stance_evidence": [],
+            "reasoning": "Article does not have clear Mainland China target relevance.",
+            "analysis_status": "unclassified",
+            "model_version": model_version,
+            "prompt_version": prompt_version,
+        }
+    is_headline_stub = "— Source domain:" in cleaned and len(cleaned) < 260
+    if not valid_spans or not cleaned or is_headline_stub:
+        return {
+            "target": "china_mainland",
+            "stance_label": "Unclassified",
+            "expression_owner": "unclear",
+            "voice_sources": [],
+            "unclassified_reason": "INSUFFICIENT_CONTENT",
             "stance_confidence": 0.0,
             "stance_evidence": [],
             "reasoning": "Insufficient China-related body spans to classify stance.",
@@ -164,9 +182,10 @@ def _china_stance_v1(
             "prompt_version": prompt_version,
         }
 
-    neg = _count_hits(body_text, NEG_WORDS)
-    pos = _count_hits(body_text, POS_WORDS)
-    owner = _detect_expression_owner(body_text)
+    neg = _count_hits(cleaned, NEG_WORDS)
+    pos = _count_hits(cleaned, POS_WORDS)
+    owner = _detect_expression_owner(cleaned)
+    voice_sources = ["media_voice"] if owner == "media" else (["other_source"] if owner == "quoted_actor" else [])
     evidence = [
         {
             "evidence_id": f"ev_span_{i}",
@@ -178,12 +197,29 @@ def _china_stance_v1(
         for i, s in enumerate(valid_spans[:3])
     ]
 
+    if owner == "quoted_actor":
+        return {
+            "target": "china_mainland",
+            "stance_label": "Unclassified",
+            "expression_owner": owner,
+            "voice_sources": voice_sources,
+            "unclassified_reason": "QUOTE_ONLY",
+            "stance_confidence": 0.3,
+            "stance_evidence": evidence,
+            "reasoning": "China-related expression is attributed primarily to a quoted actor.",
+            "analysis_status": "unclassified",
+            "model_version": model_version,
+            "prompt_version": prompt_version,
+        }
+
     # Mixed stance without clear dominant direction -> Unclassified (V1.0 §4.3)
     if neg > 0 and pos > 0 and abs(neg - pos) <= 1:
         return {
             "target": "china_mainland",
             "stance_label": "Unclassified",
             "expression_owner": owner,
+            "voice_sources": voice_sources,
+            "unclassified_reason": "MIXED_STANCE",
             "stance_confidence": 0.35,
             "stance_evidence": evidence,
             "reasoning": f"Mixed positive ({pos}) and negative ({neg}) cues without clear dominance.",
@@ -199,15 +235,31 @@ def _china_stance_v1(
         label = "Positive"
         conf = min(0.85, 0.50 + 0.08 * (pos - neg))
         reason = f"Positive China-related lexical cues ({pos}) outweigh negative ({neg})."
-    else:
+    elif len(cleaned) >= 120:
         label = "Neutral"
         conf = 0.55
         reason = "Descriptive China-related spans without clear directional polarity."
+    else:
+        return {
+            "target": "china_mainland",
+            "stance_label": "Unclassified",
+            "expression_owner": owner,
+            "voice_sources": voice_sources,
+            "unclassified_reason": "INSUFFICIENT_CONTENT",
+            "stance_confidence": 0.25,
+            "stance_evidence": evidence,
+            "reasoning": "Body text is too short to reliably classify as Neutral without evaluative cues.",
+            "analysis_status": "unclassified",
+            "model_version": model_version,
+            "prompt_version": prompt_version,
+        }
 
     return {
         "target": "china_mainland",
         "stance_label": label,
         "expression_owner": owner,
+        "voice_sources": voice_sources,
+        "unclassified_reason": None,
         "stance_confidence": round(conf, 3),
         "stance_evidence": evidence,
         "reasoning": reason,
