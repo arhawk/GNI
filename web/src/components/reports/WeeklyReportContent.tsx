@@ -9,6 +9,7 @@ import {
   TopicTrendAnalysisBlock,
 } from '../narrative'
 import { StanceMatrixTable } from '../tables/StanceMatrixTable'
+import { EventHeatCard, type EventHeatData } from './EventHeatCard'
 import { EventSummaryCard, type EventSummaryItem } from './EventSummaryCard'
 import { ExecutiveJudgmentPanel } from './ExecutiveJudgmentPanel'
 import { KeyMetricsStrip } from './KeyMetricsStrip'
@@ -164,6 +165,12 @@ export function WeeklyReportContent({
             浏览全部事件 →
           </Link>
         </div>
+
+        <EventHeatCard
+          data={(sections as { event_heat?: EventHeatData }).event_heat}
+          eventAiMap={eventAiMap}
+          title="TOP EVENTS · 近 14 日事件热度"
+        />
 
         {eventEvolution.length > 0 && (
           <div className="gni-table-wrap">

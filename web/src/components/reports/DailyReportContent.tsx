@@ -4,6 +4,7 @@ import type { DailyReport } from '../../api'
 import { EventInterpretationCards } from '../narrative/EventInterpretationCards'
 import { formatDomainLabel } from '../narrative/IntelligenceHeader'
 import { StanceMatrixTable } from '../tables/StanceMatrixTable'
+import { EventHeatCard, type EventHeatData } from './EventHeatCard'
 import { EventSummaryCard, type EventSummaryItem } from './EventSummaryCard'
 import { ExecutiveJudgmentPanel } from './ExecutiveJudgmentPanel'
 import { KeyMetricsStrip } from './KeyMetricsStrip'
@@ -427,6 +428,12 @@ export function DailyReportContent({
             查看全部事件 →
           </Link>
         </div>
+
+        <EventHeatCard
+          data={(s as unknown as { event_heat?: EventHeatData }).event_heat}
+          eventAiMap={eventAiMap}
+          title="TOP EVENTS · 近 7 日事件热度"
+        />
 
         {majorEvents.length > 0 ? (
           <div className="v2-event-list">

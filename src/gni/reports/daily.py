@@ -31,6 +31,7 @@ from gni.reports.risk_tagging import (
     risk_from_alert_severity,
     tag_text,
 )
+from gni.reports.event_heat import build_event_heat
 from gni.reports.validate import validate_daily_report
 
 MONITOR_DEFAULT = ["US", "RU", "DE", "IN", "AU"]
@@ -1411,6 +1412,7 @@ def build_daily_report(
             },
             "overview_stats": overview_stats,
             "major_events": major_events,
+            "event_heat": build_event_heat(session, end_date=report_day, days=7, limit=8),
             "secondary_events": secondary_events,
             "orphan_headlines": orphan_headlines,
             "coverage": {

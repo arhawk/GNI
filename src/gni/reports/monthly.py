@@ -28,6 +28,7 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
+from gni.reports.event_heat import SHANGHAI, build_event_heat
 from gni.reports.validate import validate_monthly_report
 from gni.reports.window import resolve_display_event_time
 from gni.reports.weekly import (
@@ -495,6 +496,12 @@ def build_monthly_report(
                 "outlook": "规则基线不提供预测分数；结构性展望见 LLM 战略信号与条件性展望模块。",
             },
             "major_events": major,
+            "event_heat": build_event_heat(
+                session,
+                end_date=(win_end - timedelta(seconds=1)).astimezone(SHANGHAI).date(),
+                days=30,
+                limit=8,
+            ),
             "topic_trends": topic_mom[:20],
             "cross_country_narrative": {
                 "by_country_volume": dict(by_country),

@@ -23,6 +23,7 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
+from gni.reports.event_heat import build_event_heat
 from gni.reports.validate import EVENT_ANALYSIS_STAGES, validate_weekly_report
 from gni.reports.window import resolve_display_event_time
 
@@ -562,6 +563,7 @@ def build_weekly_report(
                 "source_buckets": dict(by_bucket),
             },
             "major_events": major,
+            "event_heat": build_event_heat(session, end_date=week_end, days=14, limit=8),
             "event_evolution": evolution,
             "cross_country_narrative": cross,
             "topic_trends": topic_trends[:15],
