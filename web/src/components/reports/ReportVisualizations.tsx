@@ -99,14 +99,15 @@ export function TrendLineChart({
     )
   }
   const width = 460
-  const height = 140
+  const height = 148
   const padX = 28
-  const padY = 18
+  const padTop = 24
+  const padBottom = 20
   const maxVal = Math.max(1, ...series.map((s) => s.article_count))
   const stepX = series.length > 1 ? (width - padX * 2) / (series.length - 1) : 0
   const pts = series.map((s, i) => {
     const x = padX + i * stepX
-    const y = height - padY - (s.article_count / maxVal) * (height - padY * 2)
+    const y = height - padBottom - (s.article_count / maxVal) * (height - padTop - padBottom)
     return { x, y, ...s }
   })
   const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
@@ -114,13 +115,22 @@ export function TrendLineChart({
     <div className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex items-baseline justify-between gap-2">
         <h4 className="text-sm font-semibold text-slate-800">{data?.title ?? '涉华报道量趋势'}</h4>
-        <span className="text-[11px] text-slate-500">峰值 {maxVal} 篇</span>
       </div>
       <svg viewBox={`0 0 ${width} ${height}`} className="mt-2 h-36 w-full overflow-visible" aria-label={data?.title}>
-        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#e2e8f0" strokeWidth="1" />
+        <line x1={padX} y1={height - padBottom} x2={width - padX} y2={height - padBottom} stroke="#e2e8f0" strokeWidth="1" />
         <path d={pathD} fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinejoin="round" />
         {pts.map((p, i) => (
           <g key={`${p.label}-${i}`}>
+            <text
+              x={p.x}
+              y={p.y - 8}
+              textAnchor="middle"
+              fontSize="10"
+              fontWeight="600"
+              fill="#334155"
+            >
+              {p.article_count}
+            </text>
             <circle cx={p.x} cy={p.y} r="3.2" fill={p.is_partial ? '#f59e0b' : '#2563eb'}>
               <title>{`${p.label}: ${p.article_count} 篇${p.is_partial ? '（未完整周期）' : ''}`}</title>
             </circle>
@@ -132,7 +142,6 @@ export function TrendLineChart({
           </g>
         ))}
       </svg>
-      {data?.caption && <p className="mt-1 text-[11px] text-slate-500">{data.caption}</p>}
     </div>
   )
 }

@@ -33,6 +33,21 @@ class _StubLLM:
             if tag in system_prompt:
                 raise RuntimeError(f"simulated failure on {tag}")
         out = {
+            # event_analysis must emit event_interpretations (see schema reminder retry in run_assessment_task)
+            **(
+                {
+                    "event_interpretations": [
+                        {
+                            "event_id": "evt_stub_unknown",
+                            "title": "stub event",
+                            "what_happened": "stub",
+                            "confidence": "low",
+                        }
+                    ]
+                }
+                if "Event Analysis" in system_prompt
+                else {}
+            ),
             "summary": "基于监测样本的确定性摘要。",
             "findings": [
                 {
@@ -171,7 +186,7 @@ def test_orchestrator_cache_hit_and_partial_retry_across_daily_weekly_monthly() 
         assert w2["assessments_meta"]["meta"]["completed_tasks"] >= 2
 
         # Monthly partial retry: fail on event_analysis, then retry only event_analysis
-        failing_stub = _StubLLM(fail_on={"重点事件"})
+        failing_stub = _StubLLM(fail_on={"任务3：Event Analysis"})
         m1 = build_monthly_report(
             session,
             month="2026-11",

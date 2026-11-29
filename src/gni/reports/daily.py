@@ -739,10 +739,9 @@ def build_daily_report(
             if win_start <= pdt < win_end:
                 touched = True
                 break
-        if not touched and (e.get("importance_score") or 0) < 0.55:
-            continue
-        # still include high-importance even if slightly outside day (ongoing)
-        if not touched and (e.get("importance_score") or 0) < 0.75:
+        # 日报只展示当日有新增进展（事件时间/首次出现/当日发布的报道）的事件；
+        # 高重要性的延续事件不再因“重要”而跨日保留，避免旧事件在次日日报重复出现。
+        if not touched:
             continue
 
         by_country_views = []

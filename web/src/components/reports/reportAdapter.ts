@@ -190,6 +190,7 @@ function isNearDuplicate(a: string, b: string): boolean {
 }
 
 export type EventAiInterpretation = {
+  title?: string
   what_happened?: string
   country_differences?: string
   country_angles?: Array<{ country_id: string; angle: string }>
@@ -218,6 +219,7 @@ export function extractEventAnglesByEventId(
       }))
       .filter((a) => a.country_id && a.angle)
     out[eid] = {
+      title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : undefined,
       what_happened: typeof item.what_happened === 'string' ? item.what_happened : undefined,
       country_differences:
         typeof item.country_differences === 'string' ? item.country_differences : undefined,
@@ -381,7 +383,7 @@ export function adaptPeriodMetrics(data: PeriodReport, cadence: 'weekly' | 'mont
     },
     {
       label: '报道国家 / 活跃信源',
-      value: `${countriesCount} 国${sourcesUnique != null ? ` / ${sourcesUnique} 源` : ''}`,
+      value: `${countriesCount}${sourcesUnique != null ? ` / ${sourcesUnique}` : ''}`,
       sub:
         top1Share !== undefined
           ? `Top1 信源占比 ${top1Share}%`

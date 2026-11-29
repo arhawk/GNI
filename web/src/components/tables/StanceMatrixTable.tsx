@@ -132,7 +132,6 @@ export function StanceMatrixTable({
           <i className="gni-dot gni-seg-neg" />
           负面 Negative
         </span>
-        {enableTrace && <span>· 点击任意行可查看溯源文章与原文立场证据</span>}
       </div>
 
       {selectedKey && (

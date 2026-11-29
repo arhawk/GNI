@@ -29,6 +29,67 @@ function timeCertaintyMeta(tc?: string): { text: string; cls: string } {
   }
 }
 
+const TRIGGER_ZH: Record<string, string> = {
+  sanction: '制裁',
+  sanctions: '制裁',
+  probe: '调查',
+  investigation: '调查',
+  concern: '关切',
+  concerns: '关切',
+  threat: '威胁',
+  military: '军事',
+  ban: '禁令',
+  export: '出口管制',
+  espionage: '间谍活动',
+  disinformation: '虚假信息',
+}
+
+const RISK_ZH: Record<string, string> = { high: '高风险', watch: '需关注' }
+
+type AnomalyRecord = Record<string, unknown>
+
+/** Chinese-first presentation for a deterministic anomaly item. English source headline is kept as secondary text. */
+function describeAnomaly(
+  rec: AnomalyRecord,
+  eventAiMap: Record<string, { title?: string }>,
+): { headline: string; detail: string; original: string } {
+  const kind = String(rec.kind || '')
+  const reasons = Array.isArray(rec.reasons) ? (rec.reasons as unknown[]).map((r) => String(r)) : []
+  const original = typeof rec.title === 'string' ? rec.title : ''
+
+  if (kind === 'event_anomaly') {
+    const eid = String(rec.event_id || '')
+    const zhTitle = eventAiMap[eid]?.title
+    return {
+      headline: zhTitle || '重点事件异动',
+      detail: reasons.length > 0 ? `异动依据：${reasons.join('；')}` : '',
+      original,
+    }
+  }
+
+  if (kind === 'orphan_headline') {
+    const triggers = reasons
+      .filter((r) => r !== '指纹簇外敏感标题')
+      .map((r) => TRIGGER_ZH[r.toLowerCase()] || r)
+    const risk = RISK_ZH[String(rec.risk_level || '')]
+    const parts = [
+      triggers.length > 0 ? `涉及${triggers.join('、')}等敏感表述` : '含敏感表述',
+      risk ? `（${risk}）` : '',
+    ]
+    return {
+      headline: '未归入任何事件的敏感标题',
+      detail: parts.join(''),
+      original,
+    }
+  }
+
+  return {
+    headline: String(rec.title || rec.kind || '监测异动'),
+    detail: rec.summary ? String(rec.summary) : '',
+    original: '',
+  }
+}
+
 export function DailyReportContent({
   data,
   analyzing,
@@ -406,13 +467,17 @@ export function DailyReportContent({
           {anomalies.length > 0 ? (
             <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }} className="small">
               {anomalies.slice(0, 6).map((a, idx) => {
-                const rec = a as Record<string, unknown>
-                const label = String(rec.title || rec.kind || '监测异动')
-                const sum = rec.summary ? String(rec.summary) : ''
+                const rec = a as AnomalyRecord
+                const { headline, detail, original } = describeAnomaly(rec, eventAiMap)
                 return (
-                  <li key={String(rec.id || idx)} style={{ marginBottom: '4px' }}>
-                    <strong>{label}</strong>
-                    {sum ? ` — ${sum}` : ''}
+                  <li key={String(rec.id || rec.event_id || rec.article_id || idx)} style={{ marginBottom: '6px' }}>
+                    <strong>{headline}</strong>
+                    {detail ? <span> — {detail}</span> : null}
+                    {original ? (
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>
+                        原文：{original}
+                      </div>
+                    ) : null}
                   </li>
                 )
               })}

@@ -16,6 +16,9 @@ def _as_utc(dt: datetime) -> datetime:
 @dataclass
 class FingerprintCluster:
     cards: list[FingerprintCard] = field(default_factory=list)
+    # Set when this (new-day) cluster is attached to an already-existing event, so that
+    # persistence upserts into that event instead of creating a same-story duplicate.
+    fingerprint_override: str | None = None
 
     @property
     def article_ids(self) -> list[str]:
@@ -91,6 +94,8 @@ class FingerprintCluster:
 
     @property
     def fingerprint_hash(self) -> str:
+        if self.fingerprint_override:
+            return self.fingerprint_override
         return fingerprint_hash(
             self.actor_key, self.action_key, self.object_key, self.event_time
         )

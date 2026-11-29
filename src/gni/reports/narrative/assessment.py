@@ -80,10 +80,10 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
             "硬性写作规范：\n"
             "1) 严禁在 summary、title、conclusion、observation、context、interpretation 正文中出现任何系统内部标识或机器字段（例如 metric:COUNTRY:IN、event 1e75acb9、article_count=、stance_coverage=、pct_change=、UUID 等），统计数字请用自然中文表达，引用证据只放在 evidence_refs 数组里。\n"
             "2) 严禁把“无显著变化”“样本不足不宜判定”“负面占比小幅上升但不构成立场转向”等阴性或免责声明作为 Key Finding，这类数据局限统一写进 uncertainties。\n"
-            "3) 严格执行“一件事一条发现”：findings 只输出 3–5 条彼此独立的实质事件、政策动向或行业/市场信号，每条必须讲清“具体发生了什么 + 涉华与市场关注点是什么”；严禁两条发现都在说同一件事（例如同一选举只写一条综合发现）。",
+            "3) 本任务 findings 是“跨事件的宏观态势判断”，与“重点事件研判”分工：单一事件的细节（某次选举结果、某项公投票数、某次官方回应）由 event_analysis 负责，严禁在 findings 中以单一事件为唯一主题；每条 finding 须是 3–5 条彼此独立的跨事件判断（政策方向、议题迁移、市场/地缘信号），同一事件最多被一条 finding 引用，且不得多条 finding 围绕同一事件展开。",
             task_instructions=(
-                "基于 EVIDENCE_PACKAGE 为金融与政策研究人员撰写当期涉华态势研判（3–5 条彼此独立的实质 findings，按 importance 排序）：\n"
-                "每条 finding 聚焦一个具体事件或实质信号：讲清核心事实、主要国家媒体怎么看、以及对宏观/行业/地缘研究的潜在关联；"
+                "基于 EVIDENCE_PACKAGE 为金融与政策研究人员撰写当期涉华态势研判（3–5 条彼此独立的跨事件 findings，按 importance 排序）：\n"
+                "每条 finding 给出一个跨事件/跨议题的判断：说明它指向的宏观、政策或市场含义，并引用支撑它的具体事件作为证据（单一事件细节不展开，留给重点事件研判）；"
                 "不要把报道量统计播报或样本量免责声明写成 finding（样本局限统一放 uncertainties）。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
@@ -118,7 +118,11 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
             system_prompt=_COMMON_HARD_RULES
             + "\n\n【任务3：Event Analysis】聚焦新闻事实与跨国视角，禁止把篇幅浪费在重复“大盘报道量放量/样本不足”等统计套话上。若多个候选事件实质属于同一核心事件（如同一选举的投票与开票），合并为一个事件条目分析，禁止重复。每个重点事件必须讲清：1) 发生了什么具体事实与新进展 2) 各报道国家（US/IN/DE/AU/RU等）各自抓了什么角度、怎么评价中国（country_angles 逐国一句话概括） 3) 跨国差异与反证 4) 研究关联与后续观察。严禁混淆 event_time 与 published_at，严禁将潜在关联写成已发生的经济影响。",
             task_instructions=(
-                "针对 EVIDENCE_PACKAGE.events 中的核心事件（最多 5 件，同主题子事件请合并，禁止重复），输出 event_interpretations 数组，每项包含：\n"
+                "【必填键】输出 JSON 必须包含 event_interpretations 数组键（有重点事件时不得为空数组或省略）。"
+                "针对 EVIDENCE_PACKAGE.events 中的核心事件（最多 4 件，同主题子事件请合并，禁止重复），每个重点事件作为 event_interpretations 的一项输出；"
+                "findings 仅保留 2 条事件视角的补充观察，其余细节放入 event_interpretations；每个文本字段保持精炼（单句，不超过 80 字）；"
+                "严禁把事件分析只写入 findings、interpretations 或 key_findings 代替 event_interpretations。"
+                "每项包含：\n"
                 "event_id, title, what_happened（一句话讲清核心事实）, event_actual_changes（最新实质进展）, background（必要背景）, "
                 "coverage_attention_changes（媒体报道与来源国覆盖）, country_differences（跨国视角核心差异）, "
                 "country_angles (list of {country_id, angle}，按国家逐一概括该国媒体关注焦点与对华切入角度), "
@@ -128,7 +132,7 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
                 "key_findings 仅提炼 3-4 条高信息量的事件/视角实质发现，不要重复统计免责声明。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
-            max_tokens=4600,
+            max_tokens=8192,
             legacy_alias="event_analysis",
         ),
         AssessmentTaskSpec(
@@ -614,6 +618,13 @@ def _persist_assessment_task(
     return existing
 
 
+_EVENT_SCHEMA_RETRY_HINT = (
+    "\n\n【格式纠正】上一次输出缺少 event_interpretations 数组，这是必填键。"
+    "请重新输出完整 JSON：对 EVIDENCE_PACKAGE.events 中每个重点事件，在 event_interpretations 中填入一项"
+    "（含 event_id、title、what_happened、country_angles），与 findings 并列输出，不得省略。"
+)
+
+
 def run_assessment_task(
     session: Session,
     *,
@@ -736,22 +747,31 @@ def run_assessment_task(
     ctx_prefix = _REPORT_CONTEXT_PREFIX.get((report_type or "daily").strip().lower(), "")
     sys_prompt = f"{spec.system_prompt}\n\n{ctx_prefix}".strip() if ctx_prefix else spec.system_prompt
     try:
-        call = llm_client.generate_json(
-            system_prompt=sys_prompt,
-            user_prompt=user_prompt,
-            model=cfg.llm_model,
-            temperature=0.2,
-            max_tokens=spec.max_tokens,
-            timeout=75.0,
-            max_retries=2,
-        )
-        raw_text = call.raw_text or ""
-        parsed = dict(call.parsed) if isinstance(call.parsed, dict) and call.parsed else _extract_json(raw_text)
-        if not isinstance(parsed, dict):
-            raise ValueError("LLM response was not valid JSON")
-        parsed.setdefault("task_type", spec.task_type)
-        model_out = NarrativeTaskOutput.model_validate(parsed)
-        validated, val_report = validate_task_output(model_out, ev_bundle)
+        # event_analysis 必须产出 event_interpretations；若模型把事件写进了通用字段，则带纠正提示重试一次。
+        max_attempts = 2 if spec.task_type == "event_analysis" else 1
+        prompt_for_call = user_prompt
+        for attempt in range(max_attempts):
+            call = llm_client.generate_json(
+                system_prompt=sys_prompt,
+                user_prompt=prompt_for_call,
+                model=cfg.llm_model,
+                temperature=0.2,
+                max_tokens=spec.max_tokens,
+                timeout=75.0,
+                max_retries=2,
+            )
+            raw_text = call.raw_text or ""
+            parsed = dict(call.parsed) if isinstance(call.parsed, dict) and call.parsed else _extract_json(raw_text)
+            if not isinstance(parsed, dict):
+                raise ValueError("LLM response was not valid JSON")
+            parsed.setdefault("task_type", spec.task_type)
+            model_out = NarrativeTaskOutput.model_validate(parsed)
+            validated, val_report = validate_task_output(model_out, ev_bundle)
+            # 只在模型根本没有输出 event_interpretations 时重试；校验器丢弃的条目不属于格式缺失。
+            if spec.task_type != "event_analysis" or model_out.event_interpretations or attempt == max_attempts - 1:
+                break
+            logger.warning("event_analysis returned no event_interpretations; retrying once with schema reminder")
+            prompt_for_call = user_prompt + _EVENT_SCHEMA_RETRY_HINT
         status = str(val_report.get("status") or ("needs_review" if val_report.get("needs_review") else "completed"))
         res = to_unified_assessment_result(
             task_type=spec.task_type,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -252,6 +252,7 @@ def rebuild_proto_events(
         all_clusters = cluster_fingerprints(cards, use_llm=use_llm)
     else:
         raise ValueError(f"unknown grouping mode: {grouping!r}")
+    attached = _attach_clusters_to_recent_events(session, all_clusters)
     all_clusters.sort(key=lambda c: -c.importance_score)
     clusters = [c for c in all_clusters if len(c.article_ids) >= min_articles][:limit]
 
@@ -278,6 +279,7 @@ def rebuild_proto_events(
         "candidates_written": extract_stats.get("candidates_written", 0),
         "path": "fingerprint_incremental",
         "grouping": {"mode": grouping, **grouping_stats},
+        "cross_day_attached": attached,
         "attitude_snapshots": attitude_n,
         "lifecycle": lifecycle_stats,
     }
@@ -305,6 +307,57 @@ def _as_utc(t: datetime) -> datetime:
 
 def _stable_event_id(fingerprint: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"gni:event:{fingerprint}"))
+
+
+_CROSS_DAY_ATTACH_DAYS = 7
+_CROSS_DAY_OBJECT_OVERLAP = 0.5
+
+
+def _object_overlap(a: str | None, b: str | None) -> float:
+    ta, tb = set((a or "").split()), set((b or "").split())
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def _attach_clusters_to_recent_events(session: Session, clusters: list[FingerprintCluster]) -> int:
+    """Cross-day attach: a cluster formed on day D joins an existing event from the last
+    _CROSS_DAY_ATTACH_DAYS days when actor/action match exactly and object keys overlap enough.
+
+    Clustering itself is per Shanghai day, so a story spanning several days would otherwise be
+    split into one event per day. Attaching reuses the existing event's fingerprint, so
+    persistence upserts into it (no new event, no links removed).
+    """
+    recent = list(
+        session.scalars(
+            select(Event).where(
+                Event.actor_key.isnot(None),
+                Event.action_key.isnot(None),
+                Event.status.notin_(["dormant", "closed", "merged"]),
+            )
+        ).all()
+    )
+    if not recent or not clusters:
+        return 0
+    attached = 0
+    for cl in clusters:
+        if not cl.actor_key or not cl.action_key or cl.window_start is None:
+            continue
+        cutoff = _as_utc(cl.window_start) - timedelta(days=_CROSS_DAY_ATTACH_DAYS)
+        best: Event | None = None
+        best_overlap = 0.0
+        for ev in recent:
+            if ev.actor_key != cl.actor_key or ev.action_key != cl.action_key:
+                continue
+            if ev.window_end is None or _as_utc(ev.window_end) < cutoff:
+                continue
+            ov = _object_overlap(ev.object_key, cl.object_key)
+            if ov >= _CROSS_DAY_OBJECT_OVERLAP and ov > best_overlap:
+                best, best_overlap = ev, ov
+        if best is not None and best.fingerprint_hash and best.fingerprint_hash != cl.fingerprint_hash:
+            cl.fingerprint_override = best.fingerprint_hash
+            attached += 1
+    return attached
 
 
 def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tuple[str, bool]:
