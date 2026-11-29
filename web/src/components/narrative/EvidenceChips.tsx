@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fetchArticleTrace, type EvidenceRef, type TraceArticle } from '../../api'
-import { useEvidenceDrawer } from '../EvidenceContext'
+import { useEvidenceDrawer, type EvidenceDrawerContext } from '../EvidenceContext'
 import { EvidenceTraceTable } from '../tables'
 import './narrative.css'
 
@@ -21,7 +21,13 @@ function shortRefLabel(ref: EvidenceRef): string {
   return ref.ref_id.slice(0, 12)
 }
 
-export function EvidenceChips({ refs }: { refs?: EvidenceRef[] }) {
+export function EvidenceChips({
+  refs,
+  drawerContext,
+}: {
+  refs?: EvidenceRef[]
+  drawerContext?: EvidenceDrawerContext
+}) {
   const { openEvidence } = useEvidenceDrawer()
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -94,7 +100,7 @@ export function EvidenceChips({ refs }: { refs?: EvidenceRef[] }) {
               key={key}
               type="button"
               className="gni-ev-chip"
-              onClick={() => openEvidence(ref.ref_id)}
+              onClick={() => openEvidence(ref.ref_id, drawerContext)}
               title={`点击在侧栏定位原文证据 (${ref.ref_id})`}
             >
               <span className="gni-ev-chip-kind">证据</span>

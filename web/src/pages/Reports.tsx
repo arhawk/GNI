@@ -14,6 +14,7 @@ import {
 import {
   CrossCountryAnalysisBlock,
   EventInterpretationCards,
+  FindingsGrid,
   IntelligenceHeader,
   OutlookSignalsPanel,
   StanceAnalysisBlock,
@@ -809,16 +810,66 @@ function DailyBrief({
   const assessments = data.assessments || {}
   const assessmentsMeta = data.assessments_meta
 
-  // Dashboard B supplement (priority: data.assessments.overall_situation_assessment > dashboardData.executive_assessment)
+  // Executive Judgments & Key Watchlist for Executive Overview (deduplicated against Ch1)
   const dashAssess = dashboardData?.executive_assessment
   const hasPrimaryExecAssessment = Boolean(assessments.overall_situation_assessment)
   const dashFallbackFindings = !hasPrimaryExecAssessment ? (dashAssess?.key_findings || []) : []
-  const dashWatchItems = dashAssess?.watch_items || []
+  const execJudgments = useMemo(() => {
+    const pkgJudgments = data.report_package?.executive_judgments || []
+    if (pkgJudgments.length > 0) return pkgJudgments
+    return (assessments.overall_situation_assessment?.key_findings || []).slice(0, 4).map((f) => ({
+      finding_id: f.finding_id,
+      title: f.title,
+      conclusion: f.conclusion,
+      key_fact: f.observation?.description || f.conclusion,
+      change_direction: f.context?.historical_comparison || f.context?.baseline || '',
+      importance: f.importance,
+      information_type: f.information_type,
+      classification: f.classification,
+      research_relevance: f.research_relevance,
+      confidence: f.confidence,
+      confidence_basis: f.confidence_basis,
+      evidence_refs: f.evidence_refs,
+    }))
+  }, [data.report_package?.executive_judgments, assessments.overall_situation_assessment?.key_findings])
 
-  // Dashboard C supplement (global stance bar + 14d trend; V1StatsBlock remains the single country/board/topic breakdown)
+  const execJudgmentKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const j of execJudgments) {
+      const k = (j.finding_id || j.title || '').trim().toLowerCase()
+      if (k) keys.add(k)
+    }
+    return keys
+  }, [execJudgments])
+
+  const execWatchlist = useMemo(() => {
+    const pkgWatch = data.report_package?.key_watchlist || []
+    if (pkgWatch.length > 0) return pkgWatch
+    const fallbackWatch = dashAssess?.watch_items || []
+    return fallbackWatch.slice(0, 5).map((w, idx) =>
+      typeof w === 'string'
+        ? { id: `dash-w-${idx}`, observation_object: w, time_certainty: 'undated' as const }
+        : {
+            id: `dash-w-${idx}`,
+            observation_object: String(w.observation_object || w.title || w.item || w.signal || '观察项'),
+            signal: String(w.signal || ''),
+            time_certainty: String(w.time_certainty || 'undated'),
+            expected_time: String(w.expected_time || ''),
+            potential_trigger: String(w.trigger_condition || w.potential_trigger || ''),
+          },
+    )
+  }, [data.report_package?.key_watchlist, dashAssess?.watch_items])
+
+  // Chapter 2: deterministic 14d trend + change attribution + change_detection_assessment
   const globalStance = s.v1_stats?.global
   const dashStanceDist = dashboardData?.executive_overview?.stance_distribution
   const topicOverlapNote = dashboardData?.global_attention?.topic_overlap_note
+  const dailyTrendSeries =
+    s.daily_volume_trend && s.daily_volume_trend.length > 0
+      ? s.daily_volume_trend.map((d) => ({ date: d.date, china_articles: d.article_count }))
+      : dashboardData?.global_attention?.volume_trend
+  const changeAssessment = assessments.change_detection_assessment
+  const changeAttribution = s.change_attribution
 
   // Dashboard D merge (strictly keyed by event_id; report fields take priority, dashboard fills missing fields & unique events)
   const mergedEvents = useMemo(
@@ -855,6 +906,9 @@ function DailyBrief({
 
       <ExecutiveOverview
         overview={dashboardData?.executive_overview}
+        judgments={execJudgments}
+        watchlist={execWatchlist}
+        hasAssessments={hasPrimaryExecAssessment}
         loading={dashboardLoading}
         failed={dashboardFailed}
       />
@@ -869,6 +923,7 @@ function DailyBrief({
           onGenerate={onGenerate}
           onRetryFailed={onRetryFailed}
           title="当日全局涉华态势与核心变化研判"
+          excludeFindingKeys={execJudgmentKeys}
         />
         <div className={`risk-banner ${risk?.has_high_risk ? 'hot' : 'calm'}`} style={{ marginTop: '0.6rem' }}>
           规则关键词初筛：{risk?.text || nar.risk || '—'}
@@ -926,37 +981,6 @@ function DailyBrief({
             )}
           </>
         )}
-
-        {dashWatchItems.length > 0 && (
-          <div style={{ marginTop: '0.75rem' }}>
-            <div className="intel-header-row" style={{ marginBottom: '0.3rem' }}>
-              <strong style={{ fontSize: '0.9rem' }}>重点观察项（Watch Items）</strong>
-              <Link to="/outlook" className="muted small">
-                查看完整展望与观察清单 →
-              </Link>
-            </div>
-            <ul className="event-list">
-              {dashWatchItems.slice(0, 4).map((w, idx) => (
-                <li key={idx}>
-                  {typeof w === 'string' ? (
-                    w
-                  ) : (
-                    <>
-                      <strong>
-                        {String(w.observation_object || w.title || w.item || w.signal || '观察项')}
-                      </strong>
-                      {w.trigger_condition || w.potential_trigger ? (
-                        <div className="muted small">
-                          触发条件：{String(w.trigger_condition || w.potential_trigger)}
-                        </div>
-                      ) : null}
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
       </section>
 
       <section className="brief-section">
@@ -995,7 +1019,7 @@ function DailyBrief({
           </div>
         )}
 
-        <VolumeTrendStrip series={dashboardData?.global_attention?.volume_trend} trendDays={14} />
+        <VolumeTrendStrip series={dailyTrendSeries} trendDays={14} />
 
         {s.v1_stats && <V1StatsBlock v1={s.v1_stats} />}
         {topicOverlapNote && (
@@ -1011,6 +1035,35 @@ function DailyBrief({
               .join(' · ') || '—'}
           </p>
         )}
+
+        {(changeAssessment || (changeAttribution && changeAttribution.summary_lines.length > 0)) && (
+          <div className="gni-intel-panel" style={{ marginTop: '0.85rem' }}>
+            <div className="gni-intel-panel-head">
+              <h3>数据变化归因解释（Change Attribution）</h3>
+              <span className="muted small">
+                回答：哪个指标变化 / 变化幅度 / 贡献国家与议题 / 是否少数事件或信源集中 / 是否需持续观察
+              </span>
+            </div>
+            {changeAssessment?.executive_summary && (
+              <p className="gni-intel-summary">{changeAssessment.executive_summary}</p>
+            )}
+            {changeAttribution && changeAttribution.summary_lines.length > 0 && (
+              <div className="gni-kv-box" style={{ marginBottom: changeAssessment?.key_findings?.length ? '0.6rem' : 0 }}>
+                <div className="gni-kv-label">确定性统计归因（V1.0 基线）</div>
+                <ul className="event-list" style={{ margin: 0 }}>
+                  {changeAttribution.summary_lines.map((line, i) => (
+                    <li key={i} className="small">
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {changeAssessment && (changeAssessment.key_findings || []).length > 0 && (
+              <FindingsGrid findings={changeAssessment.key_findings} />
+            )}
+          </div>
+        )}
       </section>
 
       <section className="brief-section">
@@ -1025,7 +1078,7 @@ function DailyBrief({
         </div>
         <EventInterpretationCards
           assessment={assessments.event_analysis}
-          heading="当日重点事件分析卡（发生了什么 / 背景 / 为何关注 / 各国差异 / 后续观察）"
+          heading="当日重点事件研究模板卡（9 项研究维度）"
         />
         <EventRiskTable events={mergedEvents} />
         {(s.secondary_events || []).length > 0 && (
@@ -1177,6 +1230,52 @@ function DailyBrief({
             ))}
             {totalFactCount === 0 && <li className="muted">当日无显著规则异动事实</li>}
           </ul>
+        </details>
+      </section>
+
+      <section className="brief-section">
+        <details>
+          <summary className="muted small">
+            数据覆盖与方法说明（Coverage &amp; Methodology · {data.period} · 纳入 {globalStance?.article_count ?? summary.kpis.china_articles} 篇）
+          </summary>
+          <div className="gni-two-col" style={{ marginTop: '0.5rem' }}>
+            <div className="gni-kv-box">
+              <div className="gni-kv-label">统计窗口与样本覆盖</div>
+              <ul className="event-list" style={{ margin: 0 }}>
+                <li className="small">
+                  统计窗口：{data.period_start || '—'} 至 {data.period_end || '—'}（按 published_at）
+                </li>
+                <li className="small">
+                  纳入去重涉华文章：{globalStance?.article_count ?? summary.kpis.china_articles} 篇 · 报道国家：
+                  {summary.kpis.reporting_countries} 国 · 报道信源：{summary.kpis.reporting_sources} 家
+                </li>
+                <li className="small">
+                  对华立场覆盖率：{fmtPct(globalStance?.stance_coverage_rate)}（Unclassified{' '}
+                  {globalStance?.unclassified_count ?? 0} 篇，不计入正中负比例分母）
+                </li>
+                {(s.quality?.countries_without_sample || []).length > 0 && (
+                  <li className="muted small">
+                    当日无样本国家：{(s.quality?.countries_without_sample || []).join(', ')}
+                  </li>
+                )}
+              </ul>
+            </div>
+            <div className="gni-kv-box">
+              <div className="gni-kv-label">口径约束与数据局限</div>
+              <ul className="event-list" style={{ margin: 0 }}>
+                {(data.report_package?.limitations || []).map((lim, i) => (
+                  <li key={`pl-${i}`} className="muted small">
+                    {lim}
+                  </li>
+                ))}
+                {(s.quality?.notes || []).slice(0, 4).map((note, i) => (
+                  <li key={`qn-${i}`} className="muted small">
+                    {note}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
         </details>
       </section>
 

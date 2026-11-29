@@ -293,6 +293,8 @@ export type CanonicalAssessment = {
   interpretations?: NarrativeFinding[]
   hypotheses?: NarrativeFinding[]
   evidence_refs?: EvidenceRef[]
+  supporting_metrics?: string[]
+  counter_evidence?: EvidenceRef[]
   limitations: string[]
   watch_items?: OutlookSignalItem[]
   details?: {
@@ -384,6 +386,29 @@ export type DailyReport = {
   }
   sections: {
     v1_stats?: V1StatsByScope
+    daily_volume_trend?: Array<{ date: string; article_count: number }>
+    change_attribution?: {
+      article_count: number
+      delta_vs_yesterday: number
+      delta_vs_7d_avg: number
+      top_contributing_countries: Array<{
+        country_id: string
+        label_zh: string
+        article_count: number
+        share_pct: number
+      }>
+      top_contributing_topics: Array<{
+        topic_id: string
+        label_zh: string
+        article_count: number
+      }>
+      top_source_name?: string
+      top_source_share_pct?: number | null
+      single_event_concentrated?: boolean
+      single_source_concentrated?: boolean
+      top_event_title?: string
+      summary_lines: string[]
+    }
     summary: {
       kpis: {
         china_articles: number
@@ -739,14 +764,55 @@ export type EvidenceRef = {
   url?: string | null
 }
 
+export type ResearchRelevance = {
+  domains?: string[]
+  relevance_explanation?: string
+  transmission_channels?: string[]
+}
+
+export type FindingObservation = {
+  description?: string
+  time_window?: Record<string, unknown>
+  metrics?: string[]
+}
+
+export type FindingContext = {
+  baseline?: string
+  historical_comparison?: string
+}
+
+export type FindingInterpretation = {
+  description?: string
+  supporting_evidence?: string[]
+  alternative_explanations?: string[]
+}
+
 export type NarrativeFinding = {
+  finding_id?: string
   title: string
   conclusion: string
-  classification: 'Fact' | 'Inference' | 'Hypothesis' | string
+  importance?: 'high' | 'medium' | 'low' | string
+  classification: 'Fact' | 'Inference' | 'Hypothesis' | 'Outlook' | string
+  information_type?:
+    | 'fact'
+    | 'reported_claim'
+    | 'observation'
+    | 'interpretation'
+    | 'hypothesis'
+    | 'forecast'
+    | string
+  observation?: FindingObservation | null
+  context?: FindingContext | null
+  interpretation?: FindingInterpretation | string | null
+  research_relevance?: ResearchRelevance | null
   evidence_refs: EvidenceRef[]
+  supporting_metrics?: string[]
+  counter_evidence?: EvidenceRef[]
   reasoning?: string
-  confidence: 'high' | 'medium' | 'low' | string
+  confidence: 'high' | 'medium' | 'low' | 'unassessed' | string
+  confidence_basis?: string[]
   limitations?: string[]
+  watch_items?: string[]
   needs_review?: boolean
   validation_notes?: string[]
 }
@@ -763,9 +829,12 @@ export type EventInterpretation = {
   media_viewpoints?: string[]
   current_status?: string
   why_it_matters?: string
+  research_relevance?: ResearchRelevance | null
+  counter_evidence?: EvidenceRef[]
   what_to_monitor?: string[]
   evidence_refs?: EvidenceRef[]
   confidence?: string
+  confidence_basis?: string[]
   limitations?: string[]
   needs_review?: boolean
 }
@@ -820,11 +889,20 @@ export type StanceInterpretationItem = {
 
 export type OutlookSignalItem = {
   signal: string
+  observation_object?: string
+  signal_state?: 'new' | 'intensifying' | 'persistent' | 'weakening' | 'reversal' | 'unconfirmed' | string
+  time_certainty?: 'confirmed_date' | 'expected_window' | 'undated' | string
+  expected_time?: string
   evidence_refs?: EvidenceRef[]
+  trigger_metrics?: string[]
   reasoning?: string
   confidence?: string
   what_to_monitor?: string[]
   potential_trigger?: string
+  invalidation_condition?: string
+  alternative_explanation?: string
+  alternative_scenario?: string
+  research_relevance?: ResearchRelevance | null
   uncertainty?: string
   needs_review?: boolean
 }

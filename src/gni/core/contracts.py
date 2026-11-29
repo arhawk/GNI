@@ -29,6 +29,18 @@ EVIDENCE_PACKAGE_VERSION = "evidence_v2.0"
 ASSESSMENT_SCHEMA_VERSION = "assessment_v2.0"
 REPORT_PACKAGE_VERSION = "report_package_v2.0"
 
+RESEARCH_DOMAINS: tuple[str, ...] = (
+    "Macroeconomy",
+    "Trade",
+    "Industry",
+    "Technology",
+    "Energy",
+    "Supply Chain",
+    "Geopolitics",
+    "International Relations",
+    "Regional Security",
+)
+
 StanceLabelV1 = Literal["Positive", "Neutral", "Negative", "Unclassified"]
 ExpressionOwner = Literal["media", "quoted_actor", "unclear"]
 NarrativeAttribution = Literal["mention", "quote", "support", "refute", "unclear"]
@@ -481,7 +493,7 @@ class AssessmentResultContract(BaseModel):
     evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     supporting_metrics: list[str] = Field(default_factory=list)
     counter_evidence: list[dict[str, Any]] = Field(default_factory=list)
-    confidence: Literal["high", "medium", "low"] = "low"
+    confidence: Literal["high", "medium", "low", "unassessed"] = "low"
     confidence_note: str = "Subjective model confidence only; must not be interpreted as empirical accuracy."
     limitations: list[str] = Field(default_factory=list)
     watch_items: list[dict[str, Any]] = Field(default_factory=list)
@@ -534,6 +546,8 @@ class ReportPackageContract(BaseModel):
     metric_snapshot_refs: list[str] = Field(default_factory=list)
     assessment_refs: list[dict[str, Any]] = Field(default_factory=list)
     assessment_results: list[dict[str, Any]] = Field(default_factory=list)
+    executive_judgments: list[dict[str, Any]] = Field(default_factory=list)
+    key_watchlist: list[dict[str, Any]] = Field(default_factory=list)
     sections: list[ReportSectionContract] = Field(default_factory=list)
     evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     methodology: dict[str, Any] = Field(default_factory=dict)

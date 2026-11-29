@@ -1,15 +1,35 @@
 import { Link } from 'react-router-dom'
-import type { V1StatRow } from '../../api'
-import type { DashboardPayload } from '../../apiV2'
+import type { EvidenceRef, V1StatRow } from '../../api'
+import type { DashboardPayload, ExecutiveJudgmentItem, KeyWatchlistItem } from '../../apiV2'
+import { EvidenceChips } from '../narrative/EvidenceChips'
+import { ClassificationBadge, formatDomainLabel } from '../narrative/IntelligenceHeader'
 import { fmtPct, SectionCard, StanceBar } from '../StateBlocks'
 import '../intel.css'
+import '../narrative/narrative.css'
+
+function timeCertaintyBadge(tc?: string): { text: string; cls: string } {
+  switch ((tc || '').toLowerCase()) {
+    case 'confirmed_date':
+      return { text: '已确定时间', cls: 'gni-cls-fact' }
+    case 'expected_window':
+      return { text: '预计时间', cls: 'gni-cls-forecast' }
+    default:
+      return { text: '尚无明确时间', cls: 'gni-cls-hypothesis' }
+  }
+}
 
 export function ExecutiveOverview({
   overview,
+  judgments = [],
+  watchlist = [],
+  hasAssessments = false,
   loading = false,
   failed = false,
 }: {
   overview?: DashboardPayload['executive_overview'] | null
+  judgments?: ExecutiveJudgmentItem[]
+  watchlist?: KeyWatchlistItem[]
+  hasAssessments?: boolean
   loading?: boolean
   failed?: boolean
 }) {
@@ -54,7 +74,7 @@ export function ExecutiveOverview({
   return (
     <section className="intel-page" style={{ marginBottom: '1.1rem' }} aria-label="Executive Overview">
       <SectionCard
-        title="Executive Overview"
+        title="Executive Overview · 每日执行摘要"
         subtitle="基于确定性 V1.0 统计快照（Unique Article Count，严格按 published_at 与信源国家归属）"
       >
         <div className="intel-kpi-row">
@@ -95,6 +115,97 @@ export function ExecutiveOverview({
             </div>
           </div>
         </div>
+
+        {(judgments.length > 0 || hasAssessments) && (
+          <div style={{ marginTop: '0.9rem' }}>
+            <div className="intel-header-row" style={{ marginBottom: '0.4rem' }}>
+              <strong style={{ fontSize: '0.9rem' }}>
+                Executive Judgments · 核心研究判断（{judgments.length}）
+              </strong>
+              <span className="muted small">按重要性精选，当日无显著变化不凑数</span>
+            </div>
+            {judgments.length > 0 ? (
+              <div className="gni-findings-grid" style={{ margin: 0 }}>
+                {judgments.slice(0, 5).map((j, idx) => {
+                  const domains = j.research_relevance?.domains || []
+                  const refs = (j.evidence_refs || [])
+                    .filter((r) => r && (r.ref_id || r.article_id))
+                    .map(
+                      (r): EvidenceRef => ({
+                        type: String(r.type || 'article'),
+                        ref_id: String(r.ref_id || r.article_id || ''),
+                        label: String(r.label || r.ref_id || r.article_id || ''),
+                        url: null,
+                      }),
+                    )
+                  return (
+                    <div key={j.finding_id || `${j.title}-${idx}`} className="gni-finding-card">
+                      <div className="gni-finding-top">
+                        <ClassificationBadge value={j.information_type || j.classification || 'interpretation'} />
+                        {j.importance === 'high' && <span className="gni-pill gni-pill-neg">高重要</span>}
+                        {j.confidence && <span className="gni-tag">置信度: {j.confidence}</span>}
+                      </div>
+                      <strong>{j.title}</strong>
+                      <div className="small">{j.key_fact || j.conclusion}</div>
+                      {j.change_direction && (
+                        <div className="muted small">变化比较：{j.change_direction}</div>
+                      )}
+                      {domains.length > 0 && (
+                        <div className="gni-rr-domains">
+                          {domains.map((d) => (
+                            <span key={d} className="gni-domain-pill">
+                              {formatDomainLabel(d)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {refs.length > 0 && (
+                        <EvidenceChips refs={refs} drawerContext={{ title: j.title }} />
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="muted small" style={{ margin: 0 }}>
+                当日无明显高重要性新增变化，保持常规监测观察。
+              </p>
+            )}
+          </div>
+        )}
+
+        {watchlist.length > 0 && (
+          <div style={{ marginTop: '0.9rem' }}>
+            <div className="intel-header-row" style={{ marginBottom: '0.4rem' }}>
+              <strong style={{ fontSize: '0.9rem' }}>
+                Key Watchlist · 次日重点观察清单（{watchlist.length}）
+              </strong>
+              <Link to="/outlook" className="muted small">
+                查看完整展望与观察清单 →
+              </Link>
+            </div>
+            <ul className="event-list" style={{ margin: 0 }}>
+              {watchlist.slice(0, 5).map((w, idx) => {
+                const badge = timeCertaintyBadge(w.time_certainty)
+                return (
+                  <li key={w.id || `${w.observation_object}-${idx}`} style={{ marginBottom: '0.35rem' }}>
+                    <div className="gni-finding-top" style={{ marginBottom: '0.15rem' }}>
+                      <span className={`gni-cls-badge ${badge.cls}`}>{badge.text}</span>
+                      {w.expected_time && <span className="gni-tag">{w.expected_time}</span>}
+                      <strong>{w.observation_object || w.signal || '观察项'}</strong>
+                    </div>
+                    {w.signal && w.signal !== w.observation_object && (
+                      <div className="small">{w.signal}</div>
+                    )}
+                    {w.potential_trigger && (
+                      <div className="muted small">验证/触发条件：{w.potential_trigger}</div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
       </SectionCard>
     </section>
   )

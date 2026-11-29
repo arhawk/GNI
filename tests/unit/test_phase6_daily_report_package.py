@@ -55,6 +55,9 @@ def test_daily_brief_e2e_six_chapters_snapshot_and_markdown(db_session: Session)
 
     assert payload["report_type"] == "daily"
     assert "v1_stats" in payload["sections"]
+    assert len(payload["sections"].get("daily_volume_trend") or []) == 14
+    assert isinstance(payload["sections"].get("change_attribution"), dict)
+    assert len(payload["sections"]["change_attribution"].get("summary_lines") or []) >= 1
     assert "report_package" in payload
     assert "assessments" in payload
     assert "assessments_meta" in payload
@@ -65,8 +68,12 @@ def test_daily_brief_e2e_six_chapters_snapshot_and_markdown(db_session: Session)
     assert pkg.validation_status in {"passed", "needs_review"}
     assert [s.section_id for s in pkg.sections] == list(REQUIRED_DAILY_CHAPTER_IDS)
     assert len(pkg.assessment_results) == 6
+    assert 1 <= len(pkg.executive_judgments) <= 5
+    assert isinstance(pkg.key_watchlist, list)
+    assert len(pkg.sections[0].findings) >= 1
 
     md = render_report_package_markdown(pkg)
+    assert "Executive Judgments" in md
     assert "1. Executive Judgment" in md
     assert "2. Key Developments" in md
     assert "6. Outlook & Watchlist" in md

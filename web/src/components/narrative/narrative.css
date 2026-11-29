@@ -161,6 +161,18 @@
   border: 1px solid color-mix(in srgb, #3fb950 45%, transparent);
 }
 
+.gni-cls-obs {
+  background: color-mix(in srgb, #2ea043 18%, transparent);
+  color: #2ea043;
+  border: 1px solid color-mix(in srgb, #2ea043 45%, transparent);
+}
+
+.gni-cls-claim {
+  background: color-mix(in srgb, #a371f7 18%, transparent);
+  color: #a371f7;
+  border: 1px solid color-mix(in srgb, #a371f7 45%, transparent);
+}
+
 .gni-cls-inference {
   background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent);
@@ -171,6 +183,64 @@
   background: color-mix(in srgb, #d29922 20%, transparent);
   color: #d29922;
   border: 1px solid color-mix(in srgb, #d29922 45%, transparent);
+}
+
+.gni-cls-forecast {
+  background: color-mix(in srgb, #58a6ff 18%, transparent);
+  color: #58a6ff;
+  border: 1px solid color-mix(in srgb, #58a6ff 45%, transparent);
+}
+
+.gni-finding-chain {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--line);
+}
+
+.gni-chain-tag {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 0.3rem;
+}
+
+.gni-rr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-panel) 90%, var(--accent) 6%);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
+.gni-rr-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.gni-rr-domains {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+}
+
+.gni-domain-pill {
+  display: inline-block;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
 }
 
 .gni-ev-chips {

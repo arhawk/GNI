@@ -1,16 +1,18 @@
 import { Link } from 'react-router-dom'
 import type { CanonicalAssessment, EventInterpretation } from '../../api'
+import { useEvidenceDrawer } from '../EvidenceContext'
 import { EvidenceChips } from './EvidenceChips'
-import { FindingsGrid } from './IntelligenceHeader'
+import { FindingsGrid, ResearchRelevanceBox } from './IntelligenceHeader'
 import './narrative.css'
 
 export function EventInterpretationCards({
   assessment,
-  heading = '重点事件深度解读（Event Interpretation）',
+  heading = '重点事件研究级深度解读（Event Interpretation）',
 }: {
   assessment?: CanonicalAssessment
   heading?: string
 }) {
+  const { openEvidence } = useEvidenceDrawer()
   if (!assessment) return null
   const items: EventInterpretation[] = (assessment.details?.event_interpretations || []) as EventInterpretation[]
   const summary = assessment.executive_summary || ''
@@ -22,110 +24,150 @@ export function EventInterpretationCards({
       <div className="gni-intel-panel-head">
         <h3>{heading}</h3>
         <span className="muted small">
-          Prompt: {assessment.prompt_version || '—'} · 区分事件本体变化 / 媒体关注度变化 / 各国跟进时间
+          Prompt: {assessment.prompt_version || '—'} · 9 项研究模板（概述 / 最新进展 / 背景 / 媒体覆盖 / 跨国差异 / 研究关联 / 传导机制 / 反证限制 / 后续观察）
         </span>
       </div>
       {summary && <p className="gni-intel-summary">{summary}</p>}
 
       {items.length > 0 && (
         <div className="gni-event-interp-list">
-          {items.map((ev) => (
-            <article key={ev.event_id} className="gni-event-interp-card">
-              <div className="gni-intel-panel-head">
-                <h4>
-                  <Link to={`/events/${ev.event_id}`}>{ev.title}</Link>
-                </h4>
-                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
-                  {ev.current_status && <span className="gni-tag">状态: {ev.current_status}</span>}
-                  <span className="gni-tag">置信度: {ev.confidence || 'medium'}</span>
-                  {ev.needs_review && <span className="gni-pill gni-pill-warn">需复核</span>}
+          {items.map((ev) => {
+            const counterRefs = ev.counter_evidence || []
+            const confBasis = ev.confidence_basis || []
+            return (
+              <article key={ev.event_id} className="gni-event-interp-card">
+                <div className="gni-intel-panel-head">
+                  <h4>
+                    <Link to={`/events/${ev.event_id}`}>{ev.title}</Link>
+                  </h4>
+                  <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {ev.current_status && <span className="gni-tag">状态: {ev.current_status}</span>}
+                    <span
+                      className="gni-tag"
+                      title={confBasis.length > 0 ? `置信度依据：${confBasis.join('；')}` : undefined}
+                    >
+                      置信度: {ev.confidence || 'medium'}
+                    </span>
+                    {ev.needs_review && <span className="gni-pill gni-pill-warn">需复核</span>}
+                  </div>
                 </div>
-              </div>
 
-              <div className="gni-event-interp-grid">
-                {ev.what_happened && (
-                  <div className="gni-kv-box">
-                    <div className="gni-kv-label">发生了什么（What Happened）</div>
-                    <div>{ev.what_happened}</div>
-                  </div>
-                )}
-                {ev.background && (
-                  <div className="gni-kv-box">
-                    <div className="gni-kv-label">事件背景（Background）</div>
-                    <div>{ev.background}</div>
-                  </div>
-                )}
-                {ev.why_it_matters && (
-                  <div className="gni-kv-box">
-                    <div className="gni-kv-label">为什么值得关注（Why It Matters）</div>
-                    <div>{ev.why_it_matters}</div>
-                  </div>
-                )}
-                {ev.country_differences && (
-                  <div className="gni-kv-box">
-                    <div className="gni-kv-label">各国报道差异（Cross-Country View）</div>
-                    <div>{ev.country_differences}</div>
-                  </div>
-                )}
-              </div>
-
-              {(ev.event_actual_changes || ev.coverage_attention_changes || ev.country_followup_timing) && (
                 <div className="gni-event-interp-grid">
+                  {ev.what_happened && (
+                    <div className="gni-kv-box">
+                      <div className="gni-kv-label">1. 事件概述（Event Overview）</div>
+                      <div>{ev.what_happened}</div>
+                    </div>
+                  )}
                   {ev.event_actual_changes && (
                     <div className="gni-kv-box">
-                      <div className="gni-kv-label">1. 事件实际进展</div>
+                      <div className="gni-kv-label">2. 最新进展（Latest Development）</div>
                       <div>{ev.event_actual_changes}</div>
+                    </div>
+                  )}
+                  {ev.background && (
+                    <div className="gni-kv-box">
+                      <div className="gni-kv-label">3. 必要背景（Background）</div>
+                      <div>{ev.background}</div>
                     </div>
                   )}
                   {ev.coverage_attention_changes && (
                     <div className="gni-kv-box">
-                      <div className="gni-kv-label">2. 媒体关注度变化</div>
+                      <div className="gni-kv-label">4. 媒体报道与覆盖（Media Coverage）</div>
                       <div>{ev.coverage_attention_changes}</div>
+                    </div>
+                  )}
+                  {ev.country_differences && (
+                    <div className="gni-kv-box">
+                      <div className="gni-kv-label">5. 跨国报道差异（Cross-country Differences）</div>
+                      <div>{ev.country_differences}</div>
+                    </div>
+                  )}
+                  {ev.why_it_matters && (
+                    <div className="gni-kv-box">
+                      <div className="gni-kv-label">研究价值说明（Why It Matters）</div>
+                      <div>{ev.why_it_matters}</div>
                     </div>
                   )}
                   {ev.country_followup_timing && (
                     <div className="gni-kv-box">
-                      <div className="gni-kv-label">3. 各国首次报道 / 跟进时间</div>
+                      <div className="gni-kv-label">各国首次报道 / 跟进时间</div>
                       <div>{ev.country_followup_timing}</div>
                     </div>
                   )}
                 </div>
-              )}
 
-              {((ev.media_viewpoints || []).length > 0 || (ev.what_to_monitor || []).length > 0) && (
-                <div className="gni-two-col">
-                  {(ev.media_viewpoints || []).length > 0 && (
-                    <div className="gni-kv-box">
-                      <div className="gni-kv-label">媒体主要观点</div>
-                      <ul className="event-list" style={{ margin: 0 }}>
-                        {(ev.media_viewpoints || []).map((v, i) => (
-                          <li key={i}>{v}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {(ev.what_to_monitor || []).length > 0 && (
-                    <div className="gni-kv-box">
-                      <div className="gni-kv-label">后续观察重点</div>
-                      <ul className="event-list" style={{ margin: 0 }}>
-                        {(ev.what_to_monitor || []).map((m, i) => (
-                          <li key={i}>{m}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
+                <ResearchRelevanceBox rr={ev.research_relevance} />
 
-              {(ev.limitations || []).length > 0 && (
-                <p className="muted small" style={{ margin: '0.35rem 0' }}>
-                  局限：{(ev.limitations || []).join('；')}
-                </p>
-              )}
+                {((ev.media_viewpoints || []).length > 0 || (ev.what_to_monitor || []).length > 0) && (
+                  <div className="gni-two-col">
+                    {(ev.media_viewpoints || []).length > 0 && (
+                      <div className="gni-kv-box">
+                        <div className="gni-kv-label">主要媒体观点</div>
+                        <ul className="event-list" style={{ margin: 0 }}>
+                          {(ev.media_viewpoints || []).map((v, i) => (
+                            <li key={i}>{v}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {(ev.what_to_monitor || []).length > 0 && (
+                      <div className="gni-kv-box">
+                        <div className="gni-kv-label">9. 后续观察事项（Watch Items）</div>
+                        <ul className="event-list" style={{ margin: 0 }}>
+                          {(ev.what_to_monitor || []).map((m, i) => (
+                            <li key={i}>{m}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              <EvidenceChips refs={ev.evidence_refs} />
-            </article>
-          ))}
+                {counterRefs.length > 0 && (
+                  <div className="gni-ev-chips" style={{ margin: '0.35rem 0' }}>
+                    <span className="muted small">8. 反证/对照视角：</span>
+                    {counterRefs.slice(0, 3).map((ce, ci) => (
+                      <button
+                        key={`${ce.ref_id}-${ci}`}
+                        type="button"
+                        className="gni-ev-chip"
+                        onClick={() => openEvidence(ce.ref_id, { title: `事件反证 · ${ev.title}` })}
+                      >
+                        <span className="gni-ev-chip-kind">反证</span>
+                        <span>{(ce.label || ce.ref_id).slice(0, 30)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {confBasis.length > 0 && (
+                  <p className="muted small" style={{ margin: '0.25rem 0' }}>
+                    置信度依据：{confBasis.join('；')}
+                  </p>
+                )}
+
+                {(ev.limitations || []).length > 0 && (
+                  <p className="muted small" style={{ margin: '0.35rem 0' }}>
+                    反证与限制：{(ev.limitations || []).join('；')}
+                  </p>
+                )}
+
+                <EvidenceChips
+                  refs={ev.evidence_refs}
+                  drawerContext={{
+                    title: ev.title,
+                    counterEvidence: counterRefs.map((c) => ({
+                      ref_id: c.ref_id,
+                      label: c.label,
+                      type: c.type,
+                    })),
+                    note: (ev.limitations || []).join('；') || undefined,
+                  }}
+                />
+              </article>
+            )
+          })}
         </div>
       )}
 

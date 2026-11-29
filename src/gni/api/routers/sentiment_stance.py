@@ -228,6 +228,12 @@ def api_outlook(
                                 item.get("uncertainty")
                                 or ("待后续跟踪核查" if item.get("kind") == "follow_up_question" else "待进一步证据验证")
                             ),
+                            "signal_state": item.get("signal_state") or "unconfirmed",
+                            "time_certainty": item.get("time_certainty") or "undated",
+                            "expected_time": item.get("expected_time") or "",
+                            "invalidation_condition": item.get("invalidation_condition") or "",
+                            "research_relevance": item.get("research_relevance"),
+                            "confidence": item.get("confidence") or "medium",
                             "classification": item.get("classification") or "Outlook",
                             "related_events": item.get("related_events") or [],
                             "related_topics": item.get("related_topics") or [],

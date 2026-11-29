@@ -60,7 +60,7 @@ class AssessmentTaskSpec:
 _UNIFIED_OUTPUT_HINT = (
     "输出 JSON 必须包含：\n"
     "- summary: string（简明执行摘要，禁止编造数字）\n"
-    "- findings: list（严格区分 classification='Fact'|'Inference'|'Hypothesis'|'Outlook'，每条 Fact 必须附 >=1 条输入真实 evidence_refs，可附 supporting_metrics 与 counter_evidence）\n"
+    "- findings: list（采用统一 Research Finding 结构，严格区分 information_type='fact'|'reported_claim'|'observation'|'interpretation'|'hypothesis'|'forecast'，每条 fact/observation 必须附 >=1 条输入真实 evidence_refs，高置信度须附 confidence_basis）\n"
     "- uncertainties: list[string]（样本、覆盖度或归因局限）\n"
     "- follow_up_questions: list[string]（待核查/持续跟踪问题）\n"
     + _FINDING_SCHEMA_HINT
@@ -72,14 +72,14 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="overall_situation_assessment",
             title_zh="全局涉华态势综合研判",
-            prompt_version="assess_overall_v2.0",
+            prompt_version="assess_overall_v2.1",
             required_metrics=("GLOBAL", "COUNTRY", "BOARD", "TOPIC"),
             required_evidence_kinds=("metrics", "events", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务1：Overall Situation Assessment】不得简单拼接文章数、负面比例和议题排名；必须综合解释整体关注格局、主要变化、核心驱动与反证。",
+            + "\n\n【任务1：Overall Situation Assessment】不得简单拼接文章数、负面比例和议题排名；必须围绕研究问题组织 3-5 条核心判断（Observation -> Context -> Interpretation -> Research Relevance -> Watchlist），无显著变化时明确说明，不强行凑数。",
             task_instructions=(
-                "基于 EVIDENCE_PACKAGE 输出当日全局涉华态势研判：\n"
-                "1) 整体关注格局与核心议题板块；2) 核心变化及其事件/议题驱动；3) 反例（counter_evidence）与数据覆盖局限。\n"
+                "基于 EVIDENCE_PACKAGE 输出当日全局涉华态势研判（3-5 条高价值 findings，按 importance 区分）：\n"
+                "1) 整体关注格局与核心议题板块；2) 最值得注意的变化及其事件/议题驱动；3) 潜在研究关联与传导机制（无依据留空）；4) 反证（counter_evidence）与数据覆盖局限。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
@@ -88,68 +88,69 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="change_detection_assessment",
             title_zh="周期变化与异常检测研判",
-            prompt_version="assess_change_v2.0",
+            prompt_version="assess_change_v2.1",
             required_metrics=("GLOBAL", "COUNTRY", "TOPIC"),
             required_evidence_kinds=("metrics", "historical_comparison", "representative_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务2：Change Detection】必须对比当前周期与基准周期，严格区分真实变化与小样本波动，禁止仅凭百分比变化判定重大异常。",
+            + "\n\n【任务2：Change Detection】必须对比当前周期与基准周期，严格区分真实变化与小样本波动；每次明显变化必须明确回答：哪个指标变、变化幅度、贡献国家/主题、是否由少数事件或媒体集中造成、是否需继续观察。",
             task_instructions=(
                 "基于 EVIDENCE_PACKAGE 中的当前周期指标、历史基线对比与多因素变化信号（change_signals），识别并解释关键变化与异常：\n"
-                "说明绝对增量、基线水平、样本量与信源覆盖度；对小样本维度必须显式标注不确定性。\n"
+                "说明绝对增量、基线水平、主要贡献国家/主题、样本量与信源集中度；对小样本维度必须显式标注不确定性。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
         ),
         AssessmentTaskSpec(
             task_type="event_analysis",
-            title_zh="重点事件七维深度研判",
-            prompt_version="assess_event_v2.0",
+            title_zh="重点事件研究级深度研判",
+            prompt_version="assess_event_v2.1",
             required_metrics=("GLOBAL", "COUNTRY"),
             required_evidence_kinds=("events", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务3：Event Analysis】每个重点事件必须按七个维度组织：1) 背景 2) 发生了什么 3) 关键进展 4) 媒体报道 5) 跨国差异 6) 可能影响 7) 后续观察。严禁混淆 event_time 与 published_at。",
+            + "\n\n【任务3：Event Analysis】每个重点事件必须按研究模板组织：1) 事件概述 2) 最新进展 3) 必要背景 4) 媒体报道与覆盖 5) 跨国差异 6) 研究关联（9大标准领域） 7) 潜在传导机制（无法确定写Unassessed） 8) 反证与限制 9) 后续观察。严禁混淆 event_time 与 published_at，严禁将潜在关联写成已发生的经济影响。",
             task_instructions=(
-                "针对 EVIDENCE_PACKAGE.events 中的重点事件（最多 5 件），输出 event_interpretations 数组，每项包含：\n"
-                "event_id, title, background（背景）, what_happened（发生了什么）, event_actual_changes（关键进展）, "
-                "coverage_attention_changes（媒体报道关注度）, country_differences（跨国差异）, media_viewpoints (list[str]), "
-                "why_it_matters（可能影响）, what_to_monitor (list[str] 后续观察), evidence_refs, confidence, limitations。\n"
+                "针对 EVIDENCE_PACKAGE.events 中的重点事件（最多 5 件，禁止重复），输出 event_interpretations 数组，每项包含：\n"
+                "event_id, title, what_happened（事件概述）, event_actual_changes（最新进展）, background（必要背景）, "
+                "coverage_attention_changes（媒体报道与来源国覆盖）, country_differences（跨国报道差异）, media_viewpoints (list[str]), "
+                "why_it_matters（研究价值说明）, research_relevance ({domains, relevance_explanation, transmission_channels}), "
+                "counter_evidence (list[EvidenceRef]), what_to_monitor (list[str] 后续观察), evidence_refs, confidence, confidence_basis, limitations。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
-            max_tokens=4400,
+            max_tokens=4600,
             legacy_alias="event_analysis",
         ),
         AssessmentTaskSpec(
             task_type="topic_analysis",
             title_zh="议题格局与持续性研判",
-            prompt_version="assess_topic_v2.0",
+            prompt_version="assess_topic_v2.1",
             required_metrics=("BOARD", "TOPIC"),
             required_evidence_kinds=("metrics", "representative_evidence", "events"),
             system_prompt=_COMMON_HARD_RULES
             + "\n\n【任务4：Topic Analysis】严格沿用 4 大板块 × 15 议题体系，分析关注度、变化趋势、持续性与核心驱动，注意多议题重叠统计口径。",
             task_instructions=(
                 "分析当日/当期活跃议题的关注度分布、趋势变化、跨板块交叉情况及主要驱动事件。\n"
-                "额外字段：topic_deep_dives (list of {topic_id, topic_name, article_count, trend_interpretation, drivers, dominant_frames, stance_pattern, evidence_refs, confidence, limitations})。\n"
+                "额外字段：topic_trends (list of {topic_id, topic_label, attention_change, stance_change, topic_structure_change, drivers, persistence, evidence_refs, confidence, limitations})。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
         ),
         AssessmentTaskSpec(
             task_type="country_comparison",
             title_zh="国别媒体报道对比研判",
-            prompt_version="assess_country_v2.0",
+            prompt_version="assess_country_v2.1",
             required_metrics=("COUNTRY",),
             required_evidence_kinds=("metrics", "current_articles", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
             + "\n\n【任务5：Country Comparison】按信源所属国家比较报道量、议题结构、立场分布与叙事差异，必须同步披露各国样本量与立场覆盖率限制。",
             task_instructions=(
-                "对比主要报道国家的涉华关注重点、立场分布与叙事差异，输出 country_comparisons 数组：\n"
-                "{country_id, article_count, stance_coverage_rate, focus_topics, attitude_summary, key_narratives, difference_vs_global, sample_warning, evidence_refs, confidence}。\n"
+                "对比主要报道国家的涉华关注重点、立场分布与叙事差异，输出 cross_country 数组：\n"
+                "{subject_type, subject_id, subject_label, common_focus, country_frames: [{country_id, main_frame, unique_angle, sample_note, evidence_refs}], major_differences, emerging_or_shifting, insufficient_sample_countries, evidence_refs, confidence}。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
         ),
         AssessmentTaskSpec(
             task_type="narrative_analysis",
             title_zh="叙事结构与演化扩散研判",
-            prompt_version="assess_narrative_v2.0",
+            prompt_version="assess_narrative_v2.1",
             required_metrics=("GLOBAL", "COUNTRY", "TOPIC"),
             required_evidence_kinds=("narratives", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
@@ -163,42 +164,46 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="sentiment_stance_analysis",
             title_zh="情感与对华立场独立研判",
-            prompt_version="assess_sentiment_stance_v2.0",
+            prompt_version="assess_sentiment_stance_v2.1",
             required_metrics=("GLOBAL", "COUNTRY"),
             required_evidence_kinds=("metrics", "current_articles", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
             + "\n\n【任务7：Sentiment & Stance Analysis】严格区分情感（Sentiment）与对华立场（Stance, target='china_mainland'）；必须区分媒体自身观点（media）与引述对象观点（quoted_actor），Unclassified 不进入正中负分母。",
             task_instructions=(
                 "分别评估媒体样本的情感基调与对中国大陆的媒体自身立场分布，明确指出 Unclassified 比例、立场覆盖率与引述观点占比。\n"
+                "额外字段：stance_analyses (list of {scope_type, scope_id, scope_label, rate_vs_count_note, drivers, coverage_limitation, evidence_refs, confidence})。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
         ),
         AssessmentTaskSpec(
             task_type="risk_signal_assessment",
             title_zh="风险信号与关注度分离研判",
-            prompt_version="assess_risk_signal_v2.0",
+            prompt_version="assess_risk_signal_v2.1",
             required_metrics=("GLOBAL", "COUNTRY", "TOPIC"),
             required_evidence_kinds=("historical_comparison", "events", "narratives", "representative_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务8：Risk & Signal Assessment】必须严格区分三者：1) 报道量变化 2) 媒体表达变化 3) 现实世界风险。禁止将负面报道数量增加直接等同于实际风险上升。",
+            + "\n\n【任务8：Risk & Signal Assessment】必须严格区分三者：1) 报道量变化 2) 媒体表达变化 3) 现实世界风险。禁止将负面报道数量增加直接等同于实际风险上升或趋势反转。",
             task_instructions=(
-                "评估当日潜在风险信号、持续性议题与跨国传播现象，并逐条给出替代解释（alternative_explanation）。\n"
-                "额外字段：outlook_signals (list of {signal, observation_object, evidence_refs, trigger_metrics, reasoning, confidence, what_to_monitor, potential_trigger, alternative_explanation, uncertainty})。\n"
+                "评估当日潜在异动与风险信号，并逐条标注信号状态（signal_state: new|intensifying|persistent|weakening|reversal|unconfirmed）及替代解释（alternative_explanation）。\n"
+                "额外字段：outlook_signals (list of {signal, observation_object, signal_state, time_certainty, expected_time, evidence_refs, trigger_metrics, reasoning, confidence, what_to_monitor, potential_trigger, invalidation_condition, alternative_explanation, research_relevance, uncertainty})。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
         ),
         AssessmentTaskSpec(
             task_type="outlook_assessment",
             title_zh="条件性展望与观察清单",
-            prompt_version="assess_outlook_v2.0",
+            prompt_version="assess_outlook_v2.1",
             required_metrics=("GLOBAL", "TOPIC"),
             required_evidence_kinds=("events", "narratives", "historical_comparison", "representative_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务9：Outlook】必须采用条件性展望，逐项给出 Observation Object、Current Evidence、Possible Development、Trigger Condition、Alternative Scenario 与 Uncertainty，严禁无证据断言必然发生。",
+            + "\n\n【任务9：Outlook】必须采用条件性展望，逐项给出 Observation Object、Current Evidence、Possible Development、Trigger Condition、Invalidation Condition、Alternative Scenario 与 Uncertainty，并严格标注时间确定性（confirmed_date | expected_window | undated），严禁把模型推测时间写成确定日期。",
             task_instructions=(
                 "输出条件性展望与后续监测清单（outlook_signals），每项必须包含：\n"
-                "signal（可能演变）, observation_object（观察对象）, evidence_refs（当前证据）, reasoning（推演依据）, "
-                "potential_trigger（触发条件）, alternative_scenario（替代情景）, uncertainty（不确定性）, what_to_monitor (list[str]), confidence。\n"
+                "signal（可能演变）, observation_object（观察对象）, signal_state (new|intensifying|persistent|weakening|reversal|unconfirmed), "
+                "time_certainty (confirmed_date|expected_window|undated), expected_time（已知日期或预期窗口，无则留空）, "
+                "evidence_refs（当前证据）, reasoning（推演依据）, potential_trigger（验证/触发条件）, invalidation_condition（推翻/失效条件）, "
+                "alternative_scenario（替代情景）, research_relevance ({domains, relevance_explanation, transmission_channels}), "
+                "uncertainty（不确定性）, what_to_monitor (list[str]), confidence。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
             legacy_alias="emerging_signals",
@@ -304,13 +309,16 @@ def to_unified_assessment_result(
     counter_ev: list[dict[str, Any]] = []
 
     seen_ref_keys: set[tuple[str, str]] = set()
+    forecast_findings_as_watch: list[dict[str, Any]] = []
     for f in validated.findings:
         fd = f.model_dump()
         key_findings.append(fd)
-        if f.classification == "Fact":
+        if f.information_type in {"fact", "observation"} or f.classification == "Fact":
             observations.append(fd)
-        elif f.classification in {"Hypothesis", "Outlook"}:
+        elif f.information_type == "hypothesis" or f.classification == "Hypothesis":
             hypotheses.append(fd)
+        elif f.information_type == "forecast" or f.classification == "Outlook":
+            forecast_findings_as_watch.append(fd)
         else:
             interpretations.append(fd)
         for m in f.supporting_metrics:
@@ -327,15 +335,33 @@ def to_unified_assessment_result(
 
     # Include event/country/signal-level evidence_refs & watch_items
     watch_items: list[dict[str, Any]] = []
+    seen_watch_signals: set[str] = set()
     for sig in validated.outlook_signals:
         sd = sig.model_dump()
         watch_items.append(sd)
+        if sig.signal:
+            seen_watch_signals.add(sig.signal.strip().lower())
         for ref in sig.evidence_refs:
             rd = ref.model_dump()
             k = (rd["type"], rd["ref_id"])
             if k not in seen_ref_keys:
                 seen_ref_keys.add(k)
                 all_ev_refs.append(rd)
+    for ff in forecast_findings_as_watch:
+        sig_txt = str(ff.get("conclusion") or ff.get("title") or "").strip()
+        if sig_txt and sig_txt.lower() not in seen_watch_signals:
+            seen_watch_signals.add(sig_txt.lower())
+            watch_items.append(
+                {
+                    "signal": sig_txt,
+                    "observation_object": str(ff.get("title") or ""),
+                    "reasoning": str(ff.get("reasoning") or ""),
+                    "evidence_refs": ff.get("evidence_refs") or [],
+                    "confidence": ff.get("confidence") or "medium",
+                    "research_relevance": ff.get("research_relevance"),
+                    "kind": "forecast_finding",
+                }
+            )
     for q in validated.follow_up_questions:
         watch_items.append({"signal": q, "kind": "follow_up_question"})
 
@@ -359,16 +385,18 @@ def to_unified_assessment_result(
 
     limitations = list(dict.fromkeys(list(evidence_package.limitations) + list(validated.uncertainties)))
     details: dict[str, Any] = {}
-    for attr_name in (
-        "event_interpretations",
-        "cross_country_comparisons",
-        "topic_deep_dives",
-        "narrative_shifts",
-        "outlook_signals",
-    ):
+    _detail_mappings = (
+        ("event_interpretations", "event_interpretations"),
+        ("topic_trends", "topic_deep_dives"),
+        ("cross_country", "cross_country_comparisons"),
+        ("stance_analyses", "stance_observations"),
+        ("narrative_shifts", "narrative_shifts"),
+        ("outlook_signals", "outlook_signals"),
+    )
+    for attr_name, detail_key in _detail_mappings:
         val = getattr(validated, attr_name, None)
         if val:
-            details[attr_name] = [
+            details[detail_key] = [
                 x.model_dump() if hasattr(x, "model_dump") else x for x in val
             ]
     if getattr(validated, "important_changes", None):
@@ -459,14 +487,18 @@ def _deterministic_degraded_result(
         mref = str(g["metric_ref_id"])
         metrics_refs.append(mref)
         ev_refs.append({"type": "metric", "ref_id": mref, "label": "全球涉华统计快照"})
+        cov_rate = g.get("stance_coverage_rate")
+        if cov_rate is None and g.get("stance_coverage_pct") is not None:
+            cov_rate = float(g["stance_coverage_pct"]) / 100.0
         obs.append(
             {
                 "title": "确定性统计快照摘要",
                 "conclusion": (
                     f"当期涉华去重文章 {g.get('article_count', 0)} 篇，"
-                    f"立场覆盖率 {float(g.get('stance_coverage_rate') or 0.0):.0%}。"
+                    f"立场覆盖率 {float(cov_rate or 0.0):.0%}。"
                 ),
                 "classification": "Fact",
+                "information_type": "observation",
                 "evidence_refs": [{"type": "metric", "ref_id": mref, "label": "全球涉华统计快照"}],
                 "supporting_metrics": [mref],
                 "confidence": "low",

@@ -313,6 +313,94 @@ def _build_judgment_text(
     return text, confidence
 
 
+def _build_daily_change_attribution(
+    *,
+    china_n: int,
+    yesterday_china: int,
+    week_avg: float,
+    v1_by_scope: dict[str, Any],
+    by_source: list[dict[str, Any]],
+    major_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build deterministic Ch2 change-attribution metadata (strictly V1.0 stats, never changes KPI definitions)."""
+    delta_y = china_n - yesterday_china
+    delta_7d = round(china_n - week_avg, 2)
+    countries_v1 = [
+        r for r in (v1_by_scope.get("countries") or []) if isinstance(r, dict) and int(r.get("article_count") or 0) > 0
+    ]
+    countries_v1.sort(key=lambda r: (-int(r.get("article_count") or 0), str(r.get("scope_id") or "")))
+    top_countries = [
+        {
+            "country_id": r.get("scope_id"),
+            "label_zh": r.get("label_zh") or r.get("scope_id"),
+            "article_count": int(r.get("article_count") or 0),
+            "share_pct": round(int(r.get("article_count") or 0) / china_n * 100.0, 1) if china_n > 0 else 0.0,
+        }
+        for r in countries_v1[:3]
+    ]
+
+    topics_v1 = [
+        r for r in (v1_by_scope.get("topics") or []) if isinstance(r, dict) and int(r.get("article_count") or 0) > 0
+    ]
+    topics_v1.sort(key=lambda r: (-int(r.get("article_count") or 0), str(r.get("scope_id") or "")))
+    top_topics = [
+        {
+            "topic_id": r.get("scope_id"),
+            "label_zh": r.get("label_zh") or r.get("scope_id"),
+            "article_count": int(r.get("article_count") or 0),
+        }
+        for r in topics_v1[:3]
+    ]
+
+    top_src = by_source[0] if by_source else None
+    top_src_cnt = int(top_src.get("article_count") or 0) if isinstance(top_src, dict) else 0
+    top_src_name = str(top_src.get("source_name") or "") if isinstance(top_src, dict) else ""
+    top_src_share = round(top_src_cnt / china_n * 100.0, 1) if china_n > 0 and top_src_cnt > 0 else None
+
+    top_ev = major_events[0] if major_events else None
+    top_ev_cnt = int(top_ev.get("article_count") or 0) if isinstance(top_ev, dict) else 0
+    top_ev_title = str(top_ev.get("title") or "") if isinstance(top_ev, dict) else ""
+    single_event_concentrated = bool(china_n >= 3 and top_ev_cnt > 0 and (top_ev_cnt / china_n) >= 0.5)
+    single_source_concentrated = bool(top_src_share is not None and top_src_share >= 40.0)
+
+    lines: list[str] = []
+    if china_n == 0:
+        lines.append("当日无纳入 V1.0 去重统计的涉华报道，暂无可解释的报道量变化。")
+    else:
+        lines.append(
+            f"当日涉华报道 {china_n} 篇，较昨日（{yesterday_china} 篇）变化 {delta_y:+d} 篇，较近 7 日均值（{week_avg:.1f} 篇）变化 {delta_7d:+.1f} 篇。"
+        )
+        if top_countries:
+            c_txt = "、".join(f"{c['label_zh']}（{c['article_count']} 篇，占 {c['share_pct']:.1f}%）" for c in top_countries)
+            lines.append(f"主要贡献国家（按信源所属国）：{c_txt}。")
+        if top_topics:
+            t_txt = "、".join(f"{t['label_zh']}（{t['article_count']} 篇）" for t in top_topics)
+            lines.append(f"主要活跃议题（多标签重叠口径）：{t_txt}。")
+        if single_event_concentrated or single_source_concentrated:
+            conc_parts: list[str] = []
+            if single_event_concentrated:
+                conc_parts.append(f"单一重点事件「{top_ev_title[:36]}」占当日报道 {top_ev_cnt}/{china_n} 篇")
+            if single_source_concentrated and top_src_name:
+                conc_parts.append(f"单一信源「{top_src_name}」占 {top_src_share:.1f}%")
+            lines.append("集中度提示：" + "；".join(conc_parts) + "，短期波动未必代表长期趋势，建议次日继续观察。")
+        else:
+            lines.append("报道分布在多个信源与议题中，未呈现单一信源或单一事件垄断，仍需结合后续窗口确认持续性。")
+
+    return {
+        "article_count": china_n,
+        "delta_vs_yesterday": delta_y,
+        "delta_vs_7d_avg": delta_7d,
+        "top_contributing_countries": top_countries,
+        "top_contributing_topics": top_topics,
+        "top_source_name": top_src_name,
+        "top_source_share_pct": top_src_share,
+        "single_event_concentrated": single_event_concentrated,
+        "single_source_concentrated": single_source_concentrated,
+        "top_event_title": top_ev_title,
+        "summary_lines": lines,
+    }
+
+
 def _china_count_in_window(
     articles: list[Article], start: datetime, end: datetime
 ) -> int:
@@ -392,6 +480,18 @@ def build_daily_report(
     yesterday_china = _china_count_in_window(articles, y_start, y_end)
     week_china_total = _china_count_in_window(articles, week_start, win_start)
     week_avg = round(week_china_total / 7.0, 2)
+
+    # Deterministic 14-day article-level deduplicated volume trend (strictly published_at)
+    daily_volume_trend: list[dict[str, Any]] = []
+    for d_off in range(13, -1, -1):
+        d_day = report_day - timedelta(days=d_off)
+        d_s, d_e = shanghai_day_window(d_day)
+        daily_volume_trend.append(
+            {
+                "date": d_day.isoformat(),
+                "article_count": _china_count_in_window(articles, d_s, d_e),
+            }
+        )
 
     analyses = _latest_analyses(
         session, [a.id for a in day_articles if a.analysis_status == "completed"]
@@ -1261,6 +1361,15 @@ def build_daily_report(
         },
         "sections": {
             "v1_stats": v1_snap["by_scope"],
+            "daily_volume_trend": daily_volume_trend,
+            "change_attribution": _build_daily_change_attribution(
+                china_n=china_n,
+                yesterday_china=yesterday_china,
+                week_avg=week_avg,
+                v1_by_scope=v1_snap["by_scope"],
+                by_source=by_source,
+                major_events=major_events,
+            ),
             "summary": {
                 "kpis": {
                     "china_articles": china_n,

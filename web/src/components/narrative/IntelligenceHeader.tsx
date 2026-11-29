@@ -1,7 +1,57 @@
 import { useState } from 'react'
-import type { AssessmentsMeta, CanonicalAssessment, NarrativeFinding } from '../../api'
+import type { AssessmentsMeta, CanonicalAssessment, NarrativeFinding, ResearchRelevance } from '../../api'
+import { useEvidenceDrawer } from '../EvidenceContext'
 import { EvidenceChips } from './EvidenceChips'
 import './narrative.css'
+
+const DOMAIN_ZH: Record<string, string> = {
+  Macroeconomy: '宏观经济',
+  Trade: '国际贸易',
+  Industry: '产业竞争',
+  Technology: '科技竞争',
+  Energy: '能源与资源',
+  'Supply Chain': '全球供应链',
+  Geopolitics: '地缘政治',
+  'International Relations': '国际关系',
+  'Regional Security': '区域安全',
+}
+
+export function formatDomainLabel(domain: string): string {
+  return DOMAIN_ZH[domain] ? `${DOMAIN_ZH[domain]} (${domain})` : domain
+}
+
+export function ResearchRelevanceBox({ rr }: { rr?: ResearchRelevance | null }) {
+  if (!rr) return null
+  const domains = rr.domains || []
+  const channels = rr.transmission_channels || []
+  const expl = (rr.relevance_explanation || '').trim()
+  if (domains.length === 0 && !expl && channels.length === 0) return null
+  return (
+    <div className="gni-rr-box">
+      <div className="gni-rr-head">
+        <span className="gni-kv-label" style={{ marginBottom: 0 }}>
+          研究关联（Research Relevance）
+        </span>
+        {domains.length > 0 && (
+          <div className="gni-rr-domains">
+            {domains.map((d) => (
+              <span key={d} className="gni-domain-pill">
+                {formatDomainLabel(d)}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      {expl && <div className="small">{expl}</div>}
+      {channels.length > 0 && (
+        <div className="muted small">
+          <strong>潜在传导机制：</strong>
+          {channels.join('；')}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function statusLabel(status?: string): { text: string; pill: string } {
   switch (status) {
@@ -19,39 +69,145 @@ function statusLabel(status?: string): { text: string; pill: string } {
 }
 
 export function ClassificationBadge({ value }: { value: string }) {
-  const norm = (value || 'Inference').toLowerCase()
+  const norm = (value || 'interpretation').toLowerCase().replace(/-/g, '_')
   if (norm === 'fact') {
     return <span className="gni-cls-badge gni-cls-fact">Fact 事实</span>
+  }
+  if (norm === 'observation') {
+    return <span className="gni-cls-badge gni-cls-obs">Observation 数据观察</span>
+  }
+  if (norm === 'reported_claim') {
+    return <span className="gni-cls-badge gni-cls-claim">Reported Claim 报道转述</span>
   }
   if (norm === 'hypothesis') {
     return <span className="gni-cls-badge gni-cls-hypothesis">Hypothesis 待验证假设</span>
   }
-  return <span className="gni-cls-badge gni-cls-inference">Inference 分析推断</span>
+  if (norm === 'forecast' || norm === 'outlook') {
+    return <span className="gni-cls-badge gni-cls-forecast">Forecast 条件展望</span>
+  }
+  return <span className="gni-cls-badge gni-cls-inference">Interpretation 证据解释</span>
 }
 
 export function FindingsGrid({ findings }: { findings?: NarrativeFinding[] }) {
+  const { openEvidence } = useEvidenceDrawer()
   if (!findings || findings.length === 0) return null
   return (
     <div className="gni-findings-grid">
-      {findings.map((f, idx) => (
-        <div key={`${f.title}-${idx}`} className="gni-finding-card">
-          <div className="gni-finding-top">
-            <ClassificationBadge value={f.classification} />
-            <span className="gni-tag">置信度: {f.confidence || 'medium'}</span>
-            {f.needs_review && <span className="gni-pill gni-pill-warn">需复核</span>}
+      {findings.map((f, idx) => {
+        const interpObj =
+          f.interpretation && typeof f.interpretation === 'object' ? f.interpretation : null
+        const interpText =
+          typeof f.interpretation === 'string'
+            ? f.interpretation
+            : interpObj?.description || f.reasoning || ''
+        const altExpl = interpObj?.alternative_explanations || []
+        const counterRefs = f.counter_evidence || []
+        const confidenceBasis = f.confidence_basis || []
+        const watchItems = f.watch_items || []
+        const badgeValue = f.information_type || f.classification
+
+        return (
+          <div key={f.finding_id || `${f.title}-${idx}`} className="gni-finding-card">
+            <div className="gni-finding-top">
+              <ClassificationBadge value={badgeValue} />
+              {f.importance === 'high' && <span className="gni-pill gni-pill-neg">高重要</span>}
+              <span
+                className="gni-tag"
+                title={confidenceBasis.length > 0 ? `置信度依据：${confidenceBasis.join('；')}` : undefined}
+              >
+                置信度: {f.confidence || 'medium'}
+              </span>
+              {f.needs_review && <span className="gni-pill gni-pill-warn">需复核</span>}
+            </div>
+
+            <strong>{f.title}</strong>
+            <div className="small">{f.conclusion}</div>
+
+            {(f.observation?.description ||
+              f.context?.baseline ||
+              f.context?.historical_comparison ||
+              interpText) && (
+              <div className="gni-finding-chain">
+                {f.observation?.description && (
+                  <div className="small">
+                    <span className="gni-chain-tag">事实观察</span> {f.observation.description}
+                  </div>
+                )}
+                {(f.context?.baseline || f.context?.historical_comparison) && (
+                  <div className="muted small">
+                    <span className="gni-chain-tag">历史背景</span>{' '}
+                    {[f.context.baseline, f.context.historical_comparison].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+                {interpText && (
+                  <div className="muted small">
+                    <span className="gni-chain-tag">证据解释</span> {interpText}
+                  </div>
+                )}
+                {altExpl.length > 0 && (
+                  <div className="muted small">
+                    <span className="gni-chain-tag">替代解释</span> {altExpl.join('；')}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <ResearchRelevanceBox rr={f.research_relevance} />
+
+            {confidenceBasis.length > 0 && (
+              <div className="muted small">置信度依据：{confidenceBasis.join('；')}</div>
+            )}
+
+            {counterRefs.length > 0 && (
+              <div className="gni-ev-chips" style={{ marginTop: '0.1rem' }}>
+                <span className="muted small">反证/对照：</span>
+                {counterRefs.slice(0, 3).map((ce, ci) => (
+                  <button
+                    key={`${ce.ref_id}-${ci}`}
+                    type="button"
+                    className="gni-ev-chip"
+                    onClick={() =>
+                      openEvidence(ce.ref_id, {
+                        title: `反证对照 · ${f.title}`,
+                        metricRefs: f.supporting_metrics,
+                      })
+                    }
+                  >
+                    <span className="gni-ev-chip-kind">反证</span>
+                    <span>{(ce.label || ce.ref_id).slice(0, 28)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(f.limitations || []).length > 0 && (
+              <div className="muted small">局限：{(f.limitations || []).join('；')}</div>
+            )}
+            {watchItems.length > 0 && (
+              <div className="small">
+                <strong>后续观察：</strong> {watchItems.join('；')}
+              </div>
+            )}
+            {(f.validation_notes || []).length > 0 && (
+              <div className="gni-c-warn small">校验提示：{(f.validation_notes || []).join('；')}</div>
+            )}
+
+            <EvidenceChips
+              refs={f.evidence_refs}
+              drawerContext={{
+                title: f.title,
+                counterEvidence: counterRefs.map((c) => ({
+                  ref_id: c.ref_id,
+                  label: c.label,
+                  type: c.type,
+                })),
+                metricRefs: f.supporting_metrics,
+                note: (f.limitations || []).join('；') || undefined,
+              }}
+            />
           </div>
-          <strong>{f.title}</strong>
-          <div className="small">{f.conclusion}</div>
-          {f.reasoning && <div className="muted small">依据：{f.reasoning}</div>}
-          {(f.limitations || []).length > 0 && (
-            <div className="muted small">局限：{(f.limitations || []).join('；')}</div>
-          )}
-          {(f.validation_notes || []).length > 0 && (
-            <div className="gni-c-warn small">校验提示：{(f.validation_notes || []).join('；')}</div>
-          )}
-          <EvidenceChips refs={f.evidence_refs} />
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -64,6 +220,7 @@ export function IntelligenceHeader({
   onGenerate,
   onRetryFailed,
   title = '综合研判（Executive Judgment）',
+  excludeFindingKeys,
 }: {
   assessments?: Record<string, CanonicalAssessment>
   assessmentsMeta?: AssessmentsMeta
@@ -72,6 +229,7 @@ export function IntelligenceHeader({
   onGenerate: (force: boolean) => void
   onRetryFailed: (failedTasks: string[]) => void
   title?: string
+  excludeFindingKeys?: Set<string>
 }) {
   const [showValidation, setShowValidation] = useState(false)
   const st = statusLabel(assessmentsMeta?.status)
@@ -245,7 +403,16 @@ export function IntelligenceHeader({
             </div>
           )}
 
-          <FindingsGrid findings={execTask.key_findings} />
+          <FindingsGrid
+            findings={
+              excludeFindingKeys && excludeFindingKeys.size > 0
+                ? (execTask.key_findings || []).filter((f) => {
+                    const k = (f.finding_id || f.title || '').trim().toLowerCase()
+                    return !k || !excludeFindingKeys.has(k)
+                  })
+                : execTask.key_findings
+            }
+          />
 
           {((execTask.limitations || []).length > 0 || followUps.length > 0) && (
             <div className="gni-two-col">

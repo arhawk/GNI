@@ -75,7 +75,7 @@ def extract_report_visualizations(payload: dict[str, Any]) -> dict[str, Any]:
             if isinstance(row, dict):
                 trend_series.append(
                     {
-                        "label": str(row.get("day") or row.get("period") or row.get("label") or ""),
+                        "label": str(row.get("date") or row.get("day") or row.get("period") or row.get("label") or ""),
                         "article_count": int(row.get("articles") or row.get("article_count") or 0),
                     }
                 )
@@ -216,21 +216,165 @@ def _normalize_finding(
     existing_refs = [r for r in (raw.get("evidence_refs") or []) if isinstance(r, dict)]
     refs = existing_refs[:3] if existing_refs else curated["evidence_refs"]
     counter = [c for c in (raw.get("counter_evidence") or []) if isinstance(c, dict)] or curated["counter_evidence"]
+    interp_raw = raw.get("interpretation")
+    interp_text = (
+        str(interp_raw.get("description") or "")
+        if isinstance(interp_raw, dict)
+        else str(interp_raw or raw.get("reasoning") or "")
+    )
     return {
+        "finding_id": str(raw.get("finding_id") or ""),
         "title": title,
         "finding_summary": summary,
         "conclusion": summary,
+        "importance": str(raw.get("importance") or "medium"),
         "classification": str(raw.get("classification") or "Inference"),
+        "information_type": str(raw.get("information_type") or ""),
+        "observation": raw.get("observation"),
+        "context": raw.get("context"),
         "observed_change": str(raw.get("observed_change") or ""),
-        "interpretation": str(raw.get("interpretation") or raw.get("reasoning") or ""),
+        "interpretation": interp_raw if isinstance(interp_raw, dict) else interp_text,
+        "reasoning": str(raw.get("reasoning") or interp_text),
+        "research_relevance": raw.get("research_relevance"),
         "why_it_matters": str(raw.get("why_it_matters") or ""),
         "evidence_refs": refs,
         "supporting_metrics": raw.get("supporting_metrics") or supporting_metrics,
         "counter_evidence": counter,
         "confidence": str(raw.get("confidence") or "medium"),
+        "confidence_basis": list(raw.get("confidence_basis") or []),
         "limitations": list(raw.get("limitations") or []),
         "watch_items": list(raw.get("watch_items") or []),
+        "needs_review": bool(raw.get("needs_review")),
+        "validation_notes": list(raw.get("validation_notes") or []),
     }
+
+
+def _build_executive_judgments(
+    assessments: dict[str, Any],
+    *,
+    max_items: int = 5,
+) -> list[dict[str, Any]]:
+    """Select 3-5 deduplicated top research judgments for Executive Overview (never fabricates padding)."""
+    priority_tasks = (
+        "overall_situation_assessment",
+        "change_detection_assessment",
+        "event_analysis",
+    )
+    imp_rank = {"high": 0, "medium": 1, "low": 2}
+    candidates: list[tuple[int, int, dict[str, Any]]] = []
+    seen_keys: set[str] = set()
+
+    for t_idx, task_key in enumerate(priority_tasks):
+        task = assessments.get(task_key)
+        if not isinstance(task, dict):
+            continue
+        for f in task.get("key_findings") or []:
+            if not isinstance(f, dict):
+                continue
+            title = str(f.get("title") or "").strip()
+            conclusion = str(f.get("conclusion") or f.get("finding_summary") or "").strip()
+            if not title and not conclusion:
+                continue
+            dedup_key = str(f.get("finding_id") or title.lower()).strip()
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            imp = str(f.get("importance") or "medium").lower()
+            obs = f.get("observation")
+            ctx = f.get("context")
+            key_fact = (
+                str(obs.get("description") or "").strip()
+                if isinstance(obs, dict)
+                else ""
+            ) or conclusion
+            change_dir = (
+                str(ctx.get("historical_comparison") or ctx.get("baseline") or "").strip()
+                if isinstance(ctx, dict)
+                else ""
+            )
+            candidates.append(
+                (
+                    imp_rank.get(imp, 1),
+                    t_idx,
+                    {
+                        "finding_id": str(f.get("finding_id") or ""),
+                        "title": title or conclusion[:60],
+                        "conclusion": conclusion,
+                        "key_fact": key_fact,
+                        "change_direction": change_dir,
+                        "importance": imp if imp in imp_rank else "medium",
+                        "information_type": str(f.get("information_type") or ""),
+                        "classification": str(f.get("classification") or "Inference"),
+                        "research_relevance": f.get("research_relevance"),
+                        "confidence": str(f.get("confidence") or "medium"),
+                        "confidence_basis": list(f.get("confidence_basis") or []),
+                        "evidence_refs": [r for r in (f.get("evidence_refs") or []) if isinstance(r, dict)][:3],
+                        "source_task": task_key,
+                    },
+                )
+            )
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in candidates[:max_items]]
+
+
+def _build_key_watchlist(
+    assessments: dict[str, Any],
+    *,
+    max_items: int = 5,
+) -> list[dict[str, Any]]:
+    """Select 3-5 deduplicated watch items ordered by time certainty (confirmed_date -> expected_window -> undated)."""
+    cert_rank = {"confirmed_date": 0, "expected_window": 1, "undated": 2}
+    candidates: list[tuple[int, int, dict[str, Any]]] = []
+    seen_keys: set[str] = set()
+
+    for t_idx, task_key in enumerate(("outlook_assessment", "risk_signal_assessment")):
+        task = assessments.get(task_key)
+        if not isinstance(task, dict):
+            continue
+        details = task.get("details") if isinstance(task.get("details"), dict) else {}
+        raw_items = list(details.get("outlook_signals") or []) + list(task.get("watch_items") or [])
+        for idx, item in enumerate(raw_items):
+            if not isinstance(item, dict):
+                continue
+            obj = str(item.get("observation_object") or item.get("title") or "").strip()
+            sig = str(item.get("signal") or "").strip()
+            if not obj and not sig:
+                continue
+            key = f"{obj.lower()}|{sig.lower()}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            tc = str(item.get("time_certainty") or "undated").strip().lower()
+            if tc not in cert_rank:
+                tc = "undated"
+            candidates.append(
+                (
+                    cert_rank[tc],
+                    t_idx * 100 + idx,
+                    {
+                        "id": f"watch:{task_key}:{idx}",
+                        "observation_object": obj or sig,
+                        "signal": sig,
+                        "signal_state": str(item.get("signal_state") or "unconfirmed"),
+                        "time_certainty": tc,
+                        "expected_time": str(item.get("expected_time") or ""),
+                        "potential_trigger": str(item.get("potential_trigger") or item.get("trigger_condition") or ""),
+                        "invalidation_condition": str(item.get("invalidation_condition") or ""),
+                        "alternative_scenario": str(
+                            item.get("alternative_scenario") or item.get("alternative_explanation") or ""
+                        ),
+                        "research_relevance": item.get("research_relevance"),
+                        "uncertainty": str(item.get("uncertainty") or ""),
+                        "confidence": str(item.get("confidence") or "medium"),
+                        "evidence_refs": [r for r in (item.get("evidence_refs") or []) if isinstance(r, dict)][:3],
+                        "source_task": task_key,
+                    },
+                )
+            )
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in candidates[:max_items]]
 
 
 def _collect_pool_articles(session: Session | None, payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -397,13 +541,14 @@ def build_report_package(
                 section_id=ch_id,
                 title=ch_title,
                 summary=sec_summary,
-                key_findings=norm_findings,
+                findings=norm_findings,
                 evidence_refs=curated_global["evidence_refs"] if (ch_id.startswith("chapter_1_") or ch_id == "appendix") else [],
                 metrics=[{"global": g, "kpis": summary_kpis, "window_spec": payload.get("window_spec") or {}}]
                 if (ch_id.startswith("chapter_1_") or ch_id == "appendix")
                 else [],
                 visualizations=chapter_viz_map.get(ch_id, []),
                 limitations=limitations,
+                assessment_task_types=list(task_keys),
                 status="completed" if primary else "rule_only",
             )
         )
@@ -414,6 +559,8 @@ def build_report_package(
     val_status = "failed" if qg_status == "blocked" else ("needs_review" if qg_status == "passed_with_warnings" else "passed")
     completed_tasks = int((assessments_meta.get("meta") or {}).get("completed_tasks") or 0)
     gen_status = "completed" if completed_tasks > 0 else ("insufficient_data" if int(g.get("article_count") or 0) == 0 else "rule_only")
+    exec_judgments = _build_executive_judgments(assessments, max_items=5)
+    key_watchlist = _build_key_watchlist(assessments, max_items=5)
 
     return ReportPackageContract(
         report_id=f"{rt}:{period_label}",
@@ -429,6 +576,8 @@ def build_report_package(
         period_end=payload.get("period_end"),
         generated_at=datetime.now(timezone.utc).isoformat(),
         assessment_results=list(assessments.values()) if isinstance(assessments, dict) else [],
+        executive_judgments=exec_judgments,
+        key_watchlist=key_watchlist,
         sections=built_sections,
         evidence_refs=curated_global["evidence_refs"],
         methodology={
@@ -514,18 +663,57 @@ def render_report_package_markdown(package: ReportPackageContract | dict[str, An
         f"- **质量门禁**: `{data.get('validation_status', 'unknown')}`",
         "",
     ]
+    exec_judgments = data.get("executive_judgments") or []
+    if exec_judgments:
+        lines.append("## Executive Judgments")
+        lines.append("")
+        for idx, j in enumerate(exec_judgments, start=1):
+            rr = j.get("research_relevance") if isinstance(j.get("research_relevance"), dict) else {}
+            doms = " / ".join(rr.get("domains") or [])
+            lines.append(
+                f"{idx}. **{j.get('title') or '核心判断'}**"
+                + (f"（{j.get('information_type') or j.get('classification')}）" if (j.get("information_type") or j.get("classification")) else "")
+                + (f" [{doms}]" if doms else "")
+                + f"：{j.get('conclusion') or j.get('key_fact') or ''}"
+            )
+        lines.append("")
+
+    key_watch = data.get("key_watchlist") or []
+    if key_watch:
+        lines.append("## Key Watchlist")
+        lines.append("")
+        for w in key_watch:
+            tc = w.get("time_certainty") or "undated"
+            et = f"（{w.get('expected_time')}）" if w.get("expected_time") else ""
+            lines.append(f"- [{tc}]{et} **{w.get('observation_object') or '观察项'}**：{w.get('signal') or w.get('potential_trigger') or ''}")
+        lines.append("")
+
     for sec in data.get("sections") or []:
         lines.append(f"## {sec.get('title')}")
         lines.append("")
         if sec.get("summary"):
             lines.append(str(sec["summary"]))
             lines.append("")
-        for idx, f in enumerate(sec.get("key_findings") or [], start=1):
+        sec_findings = sec.get("findings") or sec.get("key_findings") or []
+        for idx, f in enumerate(sec_findings, start=1):
             lines.append(f"### {idx}. {f.get('title') or '关键发现'}")
             if f.get("finding_summary"):
                 lines.append(f"- **发现**：{f['finding_summary']}")
-            if f.get("interpretation"):
-                lines.append(f"- **解释**：{f['interpretation']}")
+            interp = f.get("interpretation")
+            interp_txt = interp.get("description") if isinstance(interp, dict) else interp
+            if interp_txt:
+                lines.append(f"- **解释**：{interp_txt}")
+            rr = f.get("research_relevance")
+            if isinstance(rr, dict) and (rr.get("domains") or rr.get("relevance_explanation")):
+                doms = "、".join(rr.get("domains") or [])
+                lines.append(
+                    f"- **研究关联**：{doms}"
+                    + (f" — {rr.get('relevance_explanation')}" if rr.get("relevance_explanation") else "")
+                )
+                if rr.get("transmission_channels"):
+                    lines.append(f"- **潜在传导机制**：{'；'.join(rr['transmission_channels'])}")
+            if f.get("confidence_basis"):
+                lines.append(f"- **置信度依据**：{'；'.join(f['confidence_basis'])}")
             refs = f.get("evidence_refs") or []
             if refs:
                 ref_str = "；".join(
@@ -536,7 +724,7 @@ def render_report_package_markdown(package: ReportPackageContract | dict[str, An
             counter = f.get("counter_evidence") or []
             if counter:
                 c_str = "；".join(
-                    f"[{r.get('source_name') or '源'}/{r.get('china_stance') or '-'}] {r.get('title') or ''}"
+                    f"[{r.get('source_name') or r.get('type') or '源'}/{r.get('china_stance') or r.get('ref_id') or '-'}] {r.get('title') or r.get('label') or ''}"
                     for r in counter[:2]
                 )
                 lines.append(f"- **反证/对照视角**：{c_str}")

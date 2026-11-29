@@ -183,7 +183,11 @@ def build_assessments_meta(
             continue
         if res.model_version:
             models.add(res.model_version)
-        row_stale = bool(evidence_hash and res.evidence_hash and res.evidence_hash != evidence_hash)
+        pv_mismatch = bool(res.prompt_version and res.prompt_version != pv)
+        row_stale = bool(
+            (evidence_hash and res.evidence_hash and res.evidence_hash != evidence_hash)
+            or pv_mismatch
+        )
         if row_stale:
             stale = True
         task_statuses[tt] = {
@@ -362,15 +366,23 @@ class ReportOrchestrator:
             ).all()
         )
         out: dict[str, AssessmentResultContract] = {}
+        fallback_rows: dict[str, AssessmentResultContract] = {}
         for r in rows:
-            if r.task_type in out or not isinstance(r.validated_output, dict):
+            if not isinstance(r.validated_output, dict):
                 continue
-            if expected_pvs.get(r.task_type) != r.prompt_version:
+            if r.task_type in out:
                 continue
             try:
-                out[r.task_type] = AssessmentResultContract.model_validate(r.validated_output)
+                parsed = AssessmentResultContract.model_validate(r.validated_output)
             except Exception:
                 continue
+            if expected_pvs.get(r.task_type) == r.prompt_version:
+                out[r.task_type] = parsed
+            elif r.task_type not in fallback_rows:
+                fallback_rows[r.task_type] = parsed
+        for tt, parsed in fallback_rows.items():
+            if tt not in out:
+                out[tt] = parsed
         return out
 
     def load_cached(

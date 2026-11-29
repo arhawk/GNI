@@ -95,6 +95,47 @@ export type ReportSection = {
   status: string
 }
 
+export type ExecutiveJudgmentItem = {
+  finding_id?: string
+  title: string
+  conclusion?: string
+  key_fact?: string
+  change_direction?: string
+  importance?: 'high' | 'medium' | 'low' | string
+  information_type?: string
+  classification?: string
+  research_relevance?: {
+    domains?: string[]
+    relevance_explanation?: string
+    transmission_channels?: string[]
+  } | null
+  confidence?: string
+  confidence_basis?: string[]
+  evidence_refs?: GenericEvidenceRef[]
+  source_task?: string
+}
+
+export type KeyWatchlistItem = {
+  id?: string
+  observation_object: string
+  signal?: string
+  signal_state?: string
+  time_certainty?: 'confirmed_date' | 'expected_window' | 'undated' | string
+  expected_time?: string
+  potential_trigger?: string
+  invalidation_condition?: string
+  alternative_scenario?: string
+  research_relevance?: {
+    domains?: string[]
+    relevance_explanation?: string
+    transmission_channels?: string[]
+  } | null
+  uncertainty?: string
+  confidence?: string
+  evidence_refs?: GenericEvidenceRef[]
+  source_task?: string
+}
+
 export type ReportPackage = {
   report_id: string
   report_type: 'daily' | 'weekly' | 'monthly' | string
@@ -105,6 +146,8 @@ export type ReportPackage = {
   metric_snapshot_refs: string[]
   assessment_refs: Array<Record<string, unknown>>
   assessment_results: AssessmentResult[]
+  executive_judgments?: ExecutiveJudgmentItem[]
+  key_watchlist?: KeyWatchlistItem[]
   sections: ReportSection[]
   evidence_refs: GenericEvidenceRef[]
   methodology?: Record<string, unknown>

@@ -84,6 +84,8 @@ class EvidenceBundle:
     allowed_urls: set[str] = field(default_factory=set)
     allowed_numbers: set[str] = field(default_factory=set)
     article_url_map: dict[str, str] = field(default_factory=dict)
+    evidence_id_to_article_id: dict[str, str] = field(default_factory=dict)
+    allowed_narrative_ids: set[str] = field(default_factory=set)
 
     def for_task(self, task_type: str) -> dict[str, Any]:
         """Return a task-focused evidence slice within reasonable prompt token budgets."""
@@ -322,7 +324,25 @@ def _collect_numbers_from_obj(obj: Any, bag: set[str]) -> None:
         return
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if k in {"article_ids", "evidence_hash", "id", "article_id", "event_id", "url"}:
+            if k in {
+                "article_ids",
+                "evidence_hash",
+                "id",
+                "article_id",
+                "event_id",
+                "url",
+                "article_version_id",
+                "evidence_id",
+                "source_id",
+                "start_offset",
+                "end_offset",
+                "metric_ref_id",
+                "alert_id",
+                "narrative_cluster_id",
+                "narrative_id",
+                "signal_id",
+                "package_id",
+            }:
                 continue
             _collect_numbers_from_obj(v, bag)
         return
@@ -1060,7 +1080,12 @@ def prepare_evidence_bundle(
     _collect_numbers_from_obj(
         [
             {
+                "title": ev.get("title"),
+                "summary": ev.get("summary"),
                 "article_count": ev.get("article_count"),
+                "this_week_articles": ev.get("this_week_articles"),
+                "prev_week_articles": ev.get("prev_week_articles"),
+                "this_month_articles": ev.get("this_month_articles"),
                 "countries_n": len(ev.get("countries") or []),
                 "importance_score": ev.get("importance_score"),
                 "event_time": ev.get("event_time"),
@@ -1070,6 +1095,21 @@ def prepare_evidence_bundle(
         ],
         allowed_numbers,
     )
+    _collect_numbers_from_obj(
+        [
+            {
+                "title": a.get("title"),
+                "china_excerpt": a.get("china_excerpt"),
+                "stance_quotes": a.get("stance_quotes"),
+                "verified_evidence_spans": [
+                    sp.get("text_span") for sp in (a.get("verified_evidence_spans") or []) if isinstance(sp, dict)
+                ],
+            }
+            for a in selected_articles
+        ],
+        allowed_numbers,
+    )
+    _collect_numbers_from_obj(alerts_evidence, allowed_numbers)
     _collect_numbers_from_obj(
         {
             "period": payload.get("period"),
@@ -1384,9 +1424,44 @@ def build_task_evidence_package(
 
     g_stat = stat.get("global") if isinstance(stat.get("global"), dict) else {}
     stance_cov = g_stat.get("stance_coverage_rate")
+    if stance_cov is None and g_stat.get("stance_coverage_pct") is not None:
+        stance_cov = round(float(g_stat["stance_coverage_pct"]) / 100.0, 4)
     countries_reporting = sorted({a.get("source_country") for a in ev_bundle.articles if a.get("source_country")})
     sources_reporting = sorted({a.get("source_id") for a in ev_bundle.articles if a.get("source_id")})
     quoted_count = sum(1 for a in ev_bundle.articles if a.get("expression_owner") == "quoted_actor")
+
+    # Synchronize package-level traceable IDs & numbers into ev_bundle allowlists
+    for item in rep_evidence + counter_evidence:
+        ev_id = str(item.get("evidence_id") or "").strip()
+        aid = str(item.get("article_id") or "").strip()
+        if ev_id and aid:
+            ev_bundle.evidence_id_to_article_id[ev_id] = aid
+    for nar in narratives:
+        if isinstance(nar, dict):
+            nid = str(nar.get("narrative_cluster_id") or nar.get("narrative_id") or "").strip()
+            if nid:
+                ev_bundle.allowed_narrative_ids.add(nid)
+    for cs in change_signals:
+        if isinstance(cs, dict):
+            sid = str(cs.get("signal_id") or "").strip()
+            if sid:
+                ev_bundle.allowed_alert_ids.add(sid)
+    _collect_numbers_from_obj(
+        {
+            "coverage": {
+                "global_article_count": ev_bundle.global_article_count,
+                "countries_reporting": len(countries_reporting),
+                "sources_reporting": len(sources_reporting),
+                "stance_coverage_rate": stance_cov,
+                "quoted_actor_articles": quoted_count,
+            },
+            "change_signals": change_signals,
+            "narratives": narratives,
+            "rep_evidence": [e.get("text_span") for e in rep_evidence],
+            "counter_evidence": [e.get("text_span") for e in counter_evidence],
+        },
+        ev_bundle.allowed_numbers,
+    )
 
     limitations: list[str] = []
     if ev_bundle.global_article_count == 0:
