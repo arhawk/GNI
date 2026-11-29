@@ -115,10 +115,7 @@ export function DailyReportContent({
   )
 
   const changeAttribution = s.change_attribution
-  // Prefer the monitored-scope rows so countries with zero articles stay visible.
-  const countryRows = s.country_scope_rows?.length
-    ? s.country_scope_rows
-    : (s.v1_stats?.countries || []).filter((c) => c.article_count > 0)
+  const countryRows = (s.v1_stats?.countries || []).filter((c) => c.article_count > 0)
   const topicRows = (s.v1_stats?.topics || []).filter((t) => t.article_count > 0).slice(0, 8)
 
   return (

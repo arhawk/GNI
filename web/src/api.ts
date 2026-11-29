@@ -386,8 +386,6 @@ export type DailyReport = {
   }
   sections: {
     v1_stats?: V1StatsByScope
-    /** Stance rows for every monitored country, including zero-article ones. */
-    country_scope_rows?: V1StatRow[]
     daily_volume_trend?: Array<{ date: string; article_count: number }>
     change_attribution?: {
       article_count: number
