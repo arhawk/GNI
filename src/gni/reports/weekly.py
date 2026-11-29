@@ -563,7 +563,7 @@ def build_weekly_report(
                 "source_buckets": dict(by_bucket),
             },
             "major_events": major,
-            "event_heat": build_event_heat(session, end_date=week_end, days=14, limit=8),
+            "event_heat": build_event_heat(session, end_date=week_end, days=7, limit=8),
             "event_evolution": evolution,
             "cross_country_narrative": cross,
             "topic_trends": topic_trends[:15],

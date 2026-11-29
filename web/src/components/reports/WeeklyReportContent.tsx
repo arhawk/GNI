@@ -169,7 +169,7 @@ export function WeeklyReportContent({
         <EventHeatCard
           data={(sections as { event_heat?: EventHeatData }).event_heat}
           eventAiMap={eventAiMap}
-          title="TOP EVENTS · 近 14 日事件热度"
+          title="TOP EVENTS · 近 7 日事件热度"
         />
 
         {eventEvolution.length > 0 && (

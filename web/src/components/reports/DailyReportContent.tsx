@@ -4,7 +4,6 @@ import type { DailyReport } from '../../api'
 import { EventInterpretationCards } from '../narrative/EventInterpretationCards'
 import { formatDomainLabel } from '../narrative/IntelligenceHeader'
 import { StanceMatrixTable } from '../tables/StanceMatrixTable'
-import { EventHeatCard, type EventHeatData } from './EventHeatCard'
 import { EventSummaryCard, type EventSummaryItem } from './EventSummaryCard'
 import { ExecutiveJudgmentPanel } from './ExecutiveJudgmentPanel'
 import { KeyMetricsStrip } from './KeyMetricsStrip'
@@ -17,6 +16,7 @@ import {
 } from './reportAdapter'
 import { ReportMethodologyAccordion } from './ReportMethodologyAccordion'
 import { ResearchFindingCard } from './ResearchFindingCard'
+import { SharePieChart } from './SharePieChart'
 import { StanceStackedBar, TrendLineChart } from './ReportVisualizations'
 
 function timeCertaintyMeta(tc?: string): { text: string; cls: string } {
@@ -183,8 +183,11 @@ export function DailyReportContent({
   )
 
   const changeAttribution = s.change_attribution
+  const v1Prev = (s as unknown as { v1_stats_prev?: typeof s.v1_stats }).v1_stats_prev
   const countryRows = (s.v1_stats?.countries || []).filter((c) => c.article_count > 0)
-  const topicRows = (s.v1_stats?.topics || []).filter((t) => t.article_count > 0).slice(0, 8)
+  const boardRows = (s.v1_stats?.boards || []).filter((b) => b.article_count > 0)
+  const allTopicRows = (s.v1_stats?.topics || []).filter((t) => t.article_count > 0)
+  const topicRows = allTopicRows.slice(0, 8)
 
   return (
     <>
@@ -288,106 +291,38 @@ export function DailyReportContent({
           </div>
         )}
 
-        {changeAttribution && (
-          <div className="gni-table-block">
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                marginBottom: '8px',
-              }}
-            >
-              <strong style={{ fontSize: '0.9rem' }}>变化归因与议题增量（确定性统计）</strong>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '0.82rem' }}>
-                <span>
-                  今日 <strong>{changeAttribution.article_count}</strong> 篇
-                </span>
-                <span
-                  style={{
-                    color:
-                      changeAttribution.delta_vs_yesterday > 0
-                        ? '#15803d'
-                        : changeAttribution.delta_vs_yesterday < 0
-                          ? '#b91c1c'
-                          : 'var(--ink-3)',
-                    fontWeight: 600,
-                  }}
-                >
-                  较昨日 {changeAttribution.delta_vs_yesterday >= 0 ? '+' : ''}
-                  {changeAttribution.delta_vs_yesterday} 篇
-                </span>
-                <span
-                  style={{
-                    color:
-                      changeAttribution.delta_vs_7d_avg > 0
-                        ? '#15803d'
-                        : changeAttribution.delta_vs_7d_avg < 0
-                          ? '#b91c1c'
-                          : 'var(--ink-3)',
-                    fontWeight: 600,
-                  }}
-                >
-                  较 7 日均值 {changeAttribution.delta_vs_7d_avg >= 0 ? '+' : ''}
-                  {changeAttribution.delta_vs_7d_avg.toFixed(1)} 篇
-                </span>
-              </div>
-            </div>
-            {(data.visualizations?.topic_delta?.items?.length ||
-              changeAttribution.top_contributing_topics?.length) ? (
-              <div className="gni-table-wrap">
-                <table className="gni-table">
-                  <thead>
-                    <tr>
-                      <th>议题（多标签允许重叠）</th>
-                      <th className="gni-num">今日篇数</th>
-                      <th className="gni-num">占当日比例</th>
-                      <th className="gni-num">较昨日变化</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(data.visualizations?.topic_delta?.items?.length
-                      ? data.visualizations.topic_delta.items.slice(0, 8).map((item) => ({
-                          label: item.topic,
-                          count: item.article_count,
-                          delta: item.delta,
-                        }))
-                      : (changeAttribution.top_contributing_topics || []).map((t) => ({
-                          label: t.label_zh || t.topic_id,
-                          count: t.article_count,
-                          delta: null as number | null,
-                        }))
-                    ).map((row) => {
-                      const share =
-                        changeAttribution.article_count > 0
-                          ? `${((row.count / changeAttribution.article_count) * 100).toFixed(1)}%`
-                          : '—'
-                      const d = row.delta
-                      const deltaColor =
-                        typeof d === 'number'
-                          ? d > 0
-                            ? '#15803d'
-                            : d < 0
-                              ? '#b91c1c'
-                              : 'var(--ink-3)'
-                          : 'var(--ink-3)'
-                      return (
-                        <tr key={row.label}>
-                          <td>{row.label}</td>
-                          <td className="gni-num">{row.count}</td>
-                          <td className="gni-num">{share}</td>
-                          <td className="gni-num" style={{ color: deltaColor, fontWeight: 600 }}>
-                            {typeof d === 'number' ? `${d > 0 ? '+' : ''}${d}` : '—'}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
+        {(countryRows.length > 0 || boardRows.length > 0 || allTopicRows.length > 0) && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gap: '12px',
+            }}
+          >
+            <SharePieChart
+              title="信源所属国家报道占比"
+              items={countryRows.map((r) => ({
+                label: r.label_zh || r.scope_id,
+                value: r.article_count,
+              }))}
+              maxSlices={6}
+            />
+            <SharePieChart
+              title="四大板块报道占比"
+              items={boardRows.map((r) => ({
+                label: r.label_zh || r.scope_id,
+                value: r.article_count,
+              }))}
+              maxSlices={4}
+            />
+            <SharePieChart
+              title="15 个议题报道占比"
+              items={allTopicRows.map((r) => ({
+                label: r.label_zh || r.scope_id,
+                value: r.article_count,
+              }))}
+              maxSlices={6}
+            />
           </div>
         )}
 
@@ -395,6 +330,23 @@ export function DailyReportContent({
           <StanceMatrixTable
             dimensionLabel="信源所属国家"
             rows={countryRows}
+            prevRows={v1Prev?.countries}
+          />
+        )}
+
+        {boardRows.length > 0 && (
+          <StanceMatrixTable
+            dimensionLabel="四大板块（板块间允许重叠）"
+            rows={boardRows}
+            prevRows={v1Prev?.boards}
+          />
+        )}
+
+        {allTopicRows.length > 0 && (
+          <StanceMatrixTable
+            dimensionLabel="15 个议题（允许跨议题重叠）"
+            rows={allTopicRows}
+            prevRows={v1Prev?.topics}
           />
         )}
 
@@ -428,12 +380,6 @@ export function DailyReportContent({
             查看全部事件 →
           </Link>
         </div>
-
-        <EventHeatCard
-          data={(s as unknown as { event_heat?: EventHeatData }).event_heat}
-          eventAiMap={eventAiMap}
-          title="TOP EVENTS · 近 7 日事件热度"
-        />
 
         {majorEvents.length > 0 ? (
           <div className="v2-event-list">

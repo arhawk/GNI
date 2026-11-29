@@ -470,6 +470,12 @@ def build_daily_report(
         period_end=win_end,
         persist=False,
     )
+    v1_prev_snap = run_v1_stat_snapshots(
+        session,
+        period_start=y_start,
+        period_end=y_end,
+        persist=False,
+    )
     v1_unique_ids = set((v1_snap["by_scope"].get("global") or {}).get("article_ids") or [])
 
     day_articles = [a for a in articles if _in_range(a, win_start, win_end)]
@@ -1371,6 +1377,7 @@ def build_daily_report(
         },
         "sections": {
             "v1_stats": v1_snap["by_scope"],
+            "v1_stats_prev": v1_prev_snap["by_scope"],
             "daily_volume_trend": daily_volume_trend,
             "change_attribution": _build_daily_change_attribution(
                 china_n=china_n,

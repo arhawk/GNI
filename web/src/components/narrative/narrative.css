@@ -237,13 +237,13 @@
 
 .gni-domain-pill {
   display: inline-block;
-  padding: 0.08rem 0.42rem;
+  padding: 0.12rem 0.5rem;
   border-radius: 999px;
-  font-size: 0.68rem;
+  font-size: 0.69rem;
   font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+  border: 1px solid rgba(37, 99, 235, 0.48);
 }
 
 .gni-ev-chips {

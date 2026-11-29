@@ -150,20 +150,22 @@ export function EventHeatCard({
                 style={{
                   display: 'flex',
                   alignItems: 'flex-end',
-                  gap: '3px',
-                  height: '22px',
+                  gap: dates.length <= 7 ? '6px' : '2px',
+                  height: '32px',
                   width: '100%',
+                  borderBottom: '1px solid #d6d3cd',
+                  paddingBottom: '1px',
                 }}
                 aria-label={`${displayTitle} 每日报道热度`}
               >
                 {counts.map((c, i) => {
                   const ratio = c > 0 ? Math.max(0.18, c / rowMax) : 0
-                  const barHeight = c > 0 ? Math.max(4, Math.round(ratio * 20)) : 2
+                  const barHeight = c > 0 ? Math.max(5, Math.round(ratio * 28)) : 2
                   const bg =
                     c === 0
                       ? '#e7e3da'
                       : ratio >= 0.75
-                        ? '#57534e'
+                        ? '#44403c'
                         : ratio >= 0.4
                           ? '#78716c'
                           : '#a8a29e'
@@ -176,13 +178,42 @@ export function EventHeatCard({
                         flex: '1 1 0',
                         height: `${barHeight}px`,
                         background: bg,
-                        borderRadius: '1.5px 1.5px 0 0',
+                        borderRadius: '2px 2px 0 0',
                         minWidth: '2px',
                       }}
                     />
                   )
                 })}
               </div>
+
+              {dates.length > 0 && (
+                <div
+                  className="tabular-nums"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginTop: '3px',
+                    fontSize: '0.66rem',
+                    color: '#a8a29e',
+                  }}
+                >
+                  {dates.length <= 7 ? (
+                    dates.map((d) => (
+                      <span key={d} style={{ flex: '1 1 0', textAlign: 'center' }}>
+                        {fmtShortDate(d)}
+                      </span>
+                    ))
+                  ) : (
+                    <>
+                      <span>{fmtShortDate(dates[0])}</span>
+                      <span>{fmtShortDate(dates[Math.floor(dates.length / 3)])}</span>
+                      <span>{fmtShortDate(dates[Math.floor((dates.length * 2) / 3)])}</span>
+                      <span>{fmtShortDate(dates[dates.length - 1])}</span>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )
         })}
