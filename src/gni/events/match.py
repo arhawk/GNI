@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from gni.events.fingerprint import FingerprintCard, fingerprint_hash, resolve_relation
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 @dataclass
@@ -43,7 +47,7 @@ class FingerprintCluster:
     @property
     def event_time(self) -> datetime | None:
         """True event/announce time only — never fill from published_at."""
-        times = [c.event_time for c in self.cards if c.event_time]
+        times = [_as_utc(c.event_time) for c in self.cards if c.event_time]
         return min(times) if times else None
 
     @property
@@ -53,7 +57,7 @@ class FingerprintCluster:
         for c in self.cards:
             t, _ = c.match_time
             if t:
-                times.append(t)
+                times.append(_as_utc(t))
         return min(times) if times else None
 
     @property
@@ -62,7 +66,7 @@ class FingerprintCluster:
         for c in self.cards:
             t, _ = c.match_time
             if t:
-                times.append(t)
+                times.append(_as_utc(t))
         return max(times) if times else None
 
     @property

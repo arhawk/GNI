@@ -167,6 +167,66 @@ export function findingFromJudgment(j: ExecutiveJudgmentItem, idx: number): Rese
   }
 }
 
+function textBigrams(text: string): Set<string> {
+  const clean = text.toLowerCase().replace(/[\s，。、；：！？,.;:!?()（）【】[\]「」""''·—–-]+/g, '')
+  const out = new Set<string>()
+  for (let i = 0; i < clean.length - 1; i++) {
+    out.add(clean.slice(i, i + 2))
+  }
+  return out
+}
+
+function isNearDuplicate(a: string, b: string): boolean {
+  if (a === b) return true
+  const ba = textBigrams(a)
+  const bb = textBigrams(b)
+  if (ba.size === 0 || bb.size === 0) return false
+  let inter = 0
+  for (const g of ba) {
+    if (bb.has(g)) inter++
+  }
+  const union = ba.size + bb.size - inter
+  return union > 0 && inter / union >= 0.45
+}
+
+export type EventAiInterpretation = {
+  what_happened?: string
+  country_differences?: string
+  country_angles?: Array<{ country_id: string; angle: string }>
+}
+
+export function extractEventAnglesByEventId(
+  assessments: Record<string, CanonicalAssessment> | undefined,
+): Record<string, EventAiInterpretation> {
+  const out: Record<string, EventAiInterpretation> = {}
+  const details = (assessments?.event_analysis as unknown as Record<string, unknown> | undefined)?.details as
+    | Record<string, unknown>
+    | undefined
+  const interps = Array.isArray(details?.event_interpretations)
+    ? (details.event_interpretations as Array<Record<string, unknown>>)
+    : []
+  for (const item of interps) {
+    const eid = String(item.event_id || '').trim()
+    if (!eid) continue
+    const rawAngles = Array.isArray(item.country_angles)
+      ? (item.country_angles as Array<Record<string, unknown>>)
+      : []
+    const country_angles = rawAngles
+      .map((a) => ({
+        country_id: String(a.country_id || '').trim().toUpperCase(),
+        angle: String(a.angle || '').trim(),
+      }))
+      .filter((a) => a.country_id && a.angle)
+    out[eid] = {
+      what_happened: typeof item.what_happened === 'string' ? item.what_happened : undefined,
+      country_differences:
+        typeof item.country_differences === 'string' ? item.country_differences : undefined,
+      country_angles: country_angles.length > 0 ? country_angles : undefined,
+    }
+  }
+  return out
+}
+
 export function collectDeduplicatedFindings(
   judgments: ExecutiveJudgmentItem[] | undefined,
   assessments: Record<string, CanonicalAssessment> | undefined,
@@ -174,12 +234,13 @@ export function collectDeduplicatedFindings(
   maxItems = 5,
 ): ResearchFindingVM[] {
   const out: ResearchFindingVM[] = []
-  const seen = new Set<string>()
+  const seenKeys: string[] = []
 
   const pushUnique = (item: ResearchFindingVM) => {
     const key = (item.title || item.conclusion || item.id).trim().toLowerCase()
-    if (!key || seen.has(key)) return
-    seen.add(key)
+    if (!key) return
+    if (seenKeys.some((prev) => isNearDuplicate(prev, key))) return
+    seenKeys.push(key)
     out.push(item)
   }
 

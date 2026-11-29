@@ -1,6 +1,21 @@
 import { Link } from 'react-router-dom'
 import { useEvidenceDrawer } from '../EvidenceContext'
 import { fmtDateTime } from '../StateBlocks'
+import type { EventAiInterpretation } from './reportAdapter'
+
+export type EventCountryView = {
+  country_id: string
+  article_count: number
+  dominant_sentiment?: string | null
+  dominant_stance?: string | null
+  frame?: string | null
+  sample_articles?: Array<{
+    article_id?: string | null
+    title?: string | null
+    source_name?: string | null
+  }>
+  href?: string
+}
 
 export type EventSummaryItem = {
   event_id: string
@@ -14,6 +29,8 @@ export type EventSummaryItem = {
   country_count?: number
   source_count?: number
   countries?: string[]
+  by_country_views?: EventCountryView[]
+  ai_interpretation?: EventAiInterpretation
   evidence?: Array<{
     article_id: string
     title?: string | null
@@ -44,6 +61,12 @@ export function EventSummaryCard({
   const timeInfo = eventTimeLabel(event.event_time, event.event_time_basis)
   const countries = event.countries || []
   const repEvidence = (event.evidence || []).slice(0, 3)
+  const countryViews = event.by_country_views || []
+  const ai = event.ai_interpretation
+  const angleByCountry = new Map<string, string>()
+  for (const a of ai?.country_angles || []) {
+    if (a.country_id && a.angle) angleByCountry.set(a.country_id.toUpperCase(), a.angle)
+  }
 
   return (
     <article className="v2-event-card">
@@ -76,13 +99,101 @@ export function EventSummaryCard({
         {event.source_count != null && <span>信源：{event.source_count} 个</span>}
       </div>
 
-      {event.overview_text && (
-        <p className="muted small" style={{ margin: 0 }}>
-          {event.overview_text}
+      {(ai?.what_happened || event.overview_text) && (
+        <p className="small" style={{ margin: '4px 0 0', lineHeight: 1.55 }}>
+          {ai?.what_happened || event.overview_text}
         </p>
       )}
 
-      {repEvidence.length > 0 && (
+      {countryViews.length > 0 && (
+        <div
+          style={{
+            marginTop: '10px',
+            padding: '10px 12px',
+            background: 'var(--bg-subtle, #f8fafc)',
+            border: '1px solid var(--line, #e2e8f0)',
+            borderRadius: '6px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+          }}
+        >
+          <div className="small" style={{ fontWeight: 600, color: 'var(--ink-2, #475569)' }}>
+            各国媒体报道视角
+          </div>
+          {countryViews.map((cv) => {
+            const cid = cv.country_id.toUpperCase()
+            const aiAngle = angleByCountry.get(cid)
+            const stance =
+              cv.dominant_stance && cv.dominant_stance !== 'unknown' && cv.dominant_stance !== 'Unclassified'
+                ? cv.dominant_stance
+                : null
+            return (
+              <div
+                key={cid}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  paddingTop: '4px',
+                  borderTop: '1px dashed var(--line, #e2e8f0)',
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                  <span className="v2-badge" style={{ fontWeight: 600 }}>
+                    {cid}
+                  </span>
+                  <span className="muted small">{cv.article_count} 篇报道</span>
+                  {stance && <span className="muted small">主立场：{stance}</span>}
+                  {cv.frame && <span className="muted small">框架：{cv.frame}</span>}
+                </div>
+                {aiAngle && (
+                  <p className="small" style={{ margin: '2px 0 0', lineHeight: 1.5 }}>
+                    {aiAngle}
+                  </p>
+                )}
+                {(cv.sample_articles || []).length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '2px' }}>
+                    {(cv.sample_articles || []).map((sa, idx) =>
+                      sa.article_id ? (
+                        <button
+                          key={sa.article_id}
+                          type="button"
+                          className="gni-ev-chip"
+                          onClick={() => openEvidence(sa.article_id!, { title: event.title })}
+                        >
+                          <span className="gni-ev-chip-kind">{sa.source_name || cid}</span>
+                          <span>{(sa.title || sa.article_id).slice(0, 56)}</span>
+                        </button>
+                      ) : (
+                        <span key={idx} className="muted small">
+                          · {sa.title}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+          {ai?.country_differences && (
+            <div
+              className="small"
+              style={{
+                marginTop: '4px',
+                paddingTop: '6px',
+                borderTop: '1px solid var(--line, #e2e8f0)',
+                color: 'var(--ink-2, #334155)',
+              }}
+            >
+              <strong>跨国视角差异：</strong>
+              {ai.country_differences}
+            </div>
+          )}
+        </div>
+      )}
+
+      {countryViews.length === 0 && repEvidence.length > 0 && (
         <div className="gni-ev-chips">
           {repEvidence.map((ev) => (
             <button

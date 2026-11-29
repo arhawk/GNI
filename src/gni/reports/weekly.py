@@ -370,6 +370,37 @@ def build_weekly_report(
             ev_obj.event_time if ev_obj and ev_obj.event_time else None,
             [a.published_at for a in ev_articles],
         )
+        by_country_views: list[dict[str, Any]] = []
+        c_groups: dict[str, list[dict[str, Any]]] = {}
+        for er in evidence_rows:
+            ecid = er.get("country_id")
+            if ecid:
+                c_groups.setdefault(ecid, []).append(er)
+        for cid, rows_c in sorted(c_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            st_cnt = Counter(r.get("stance_label") for r in rows_c if r.get("stance_label") and r.get("stance_label") != "Unclassified")
+            fr_cnt = Counter(r.get("framing") for r in rows_c if r.get("framing"))
+            dom_st = st_cnt.most_common(1)[0][0] if st_cnt else "Unclassified"
+            dom_fr = fr_cnt.most_common(1)[0][0] if fr_cnt else None
+            sample_arts = [
+                {
+                    "article_id": r.get("article_id"),
+                    "title": r.get("title"),
+                    "source_name": (sources.get(r.get("source_id") or "").name if sources.get(r.get("source_id") or "") else r.get("source_id")),
+                }
+                for r in rows_c[::-1]
+                if r.get("title")
+            ][:2]
+            by_country_views.append(
+                {
+                    "country_id": cid,
+                    "article_count": len(rows_c),
+                    "dominant_stance": dom_st,
+                    "frame": dom_fr,
+                    "sample_articles": sample_arts,
+                    "href": f"/explorer/countries?c={cid}",
+                }
+            )
+
         major.append(
             {
                 "id": eid,
@@ -395,6 +426,7 @@ def build_weekly_report(
                     "countries": sorted(countries_set),
                 },
                 "country_first_reported_at": first_by_country,
+                "by_country_views": by_country_views,
                 "evidence": evidence_rows[-10:][::-1],
                 "href": f"/events/{eid}",
             }

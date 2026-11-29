@@ -103,17 +103,20 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="event_analysis",
             title_zh="重点事件研究级深度研判",
-            prompt_version="assess_event_v2.1",
+            prompt_version="assess_event_v2.2",
             required_metrics=("GLOBAL", "COUNTRY"),
             required_evidence_kinds=("events", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务3：Event Analysis】每个重点事件必须按研究模板组织：1) 事件概述 2) 最新进展 3) 必要背景 4) 媒体报道与覆盖 5) 跨国差异 6) 研究关联（9大标准领域） 7) 潜在传导机制（无法确定写Unassessed） 8) 反证与限制 9) 后续观察。严禁混淆 event_time 与 published_at，严禁将潜在关联写成已发生的经济影响。",
+            + "\n\n【任务3：Event Analysis】聚焦新闻事实与跨国视角，禁止把篇幅浪费在重复“大盘报道量放量/样本不足”等统计套话上。若多个候选事件实质属于同一核心事件（如同一选举的投票与开票），合并为一个事件条目分析，禁止重复。每个重点事件必须讲清：1) 发生了什么具体事实与新进展 2) 各报道国家（US/IN/DE/AU/RU等）各自抓了什么角度、怎么评价中国（country_angles 逐国一句话概括） 3) 跨国差异与反证 4) 研究关联与后续观察。严禁混淆 event_time 与 published_at，严禁将潜在关联写成已发生的经济影响。",
             task_instructions=(
-                "针对 EVIDENCE_PACKAGE.events 中的重点事件（最多 5 件，禁止重复），输出 event_interpretations 数组，每项包含：\n"
-                "event_id, title, what_happened（事件概述）, event_actual_changes（最新进展）, background（必要背景）, "
-                "coverage_attention_changes（媒体报道与来源国覆盖）, country_differences（跨国报道差异）, media_viewpoints (list[str]), "
-                "why_it_matters（研究价值说明）, research_relevance ({domains, relevance_explanation, transmission_channels}), "
+                "针对 EVIDENCE_PACKAGE.events 中的核心事件（最多 5 件，同主题子事件请合并，禁止重复），输出 event_interpretations 数组，每项包含：\n"
+                "event_id, title, what_happened（一句话讲清核心事实）, event_actual_changes（最新实质进展）, background（必要背景）, "
+                "coverage_attention_changes（媒体报道与来源国覆盖）, country_differences（跨国视角核心差异）, "
+                "country_angles (list of {country_id, angle}，按国家逐一概括该国媒体关注焦点与对华切入角度), "
+                "media_viewpoints (list[str]), why_it_matters（研究价值说明）, "
+                "research_relevance ({domains, relevance_explanation, transmission_channels}), "
                 "counter_evidence (list[EvidenceRef]), what_to_monitor (list[str] 后续观察), evidence_refs, confidence, confidence_basis, limitations。\n"
+                "key_findings 仅提炼 3-4 条高信息量的事件/视角实质发现，不要重复统计免责声明。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
             max_tokens=4600,

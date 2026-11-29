@@ -747,6 +747,15 @@ def build_daily_report(
 
         by_country_views = []
         for cid, n in country_art_n.most_common():
+            sample_arts = [
+                {
+                    "article_id": ev_row.get("article_id"),
+                    "title": ev_row.get("title"),
+                    "source_name": ev_row.get("source_name") or ev_row.get("source_id"),
+                }
+                for ev_row in evidence
+                if ev_row.get("country_id") == cid and ev_row.get("title")
+            ][:2]
             by_country_views.append(
                 {
                     "country_id": cid,
@@ -754,7 +763,8 @@ def build_daily_report(
                     "dominant_sentiment": _dominant(country_sent.get(cid) or {}),
                     "dominant_stance": _dominant(country_stance.get(cid) or {}),
                     "frame": _dominant(country_frame.get(cid) or {}),
-                    "href": f"/countries?c={cid}",
+                    "sample_articles": sample_arts,
+                    "href": f"/explorer/countries?c={cid}",
                 }
             )
 

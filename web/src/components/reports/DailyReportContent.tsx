@@ -11,6 +11,7 @@ import {
   adaptDailyMetrics,
   adaptDailyWatchlist,
   collectDeduplicatedFindings,
+  extractEventAnglesByEventId,
   formatPctValue,
 } from './reportAdapter'
 import { ReportMethodologyAccordion } from './ReportMethodologyAccordion'
@@ -80,6 +81,8 @@ export function DailyReportContent({
     return data.visualizations?.trend_line?.series || []
   }, [s.daily_volume_trend, data.visualizations?.trend_line?.series])
 
+  const eventAiMap = useMemo(() => extractEventAnglesByEventId(assessments), [assessments])
+
   const majorEvents: EventSummaryItem[] = useMemo(
     () =>
       (s.major_events || []).slice(0, 6).map((ev) => {
@@ -95,10 +98,14 @@ export function DailyReportContent({
           country_count: ev.coverage?.country_count ?? 0,
           source_count: ev.coverage?.source_count,
           countries: ev.coverage?.countries || [],
+          by_country_views: Array.isArray(rec.by_country_views)
+            ? (rec.by_country_views as EventSummaryItem['by_country_views'])
+            : undefined,
+          ai_interpretation: eventAiMap[ev.event_id],
           evidence: ev.evidence || [],
         }
       }),
-    [s.major_events],
+    [s.major_events, eventAiMap],
   )
 
   const anomalies = s.anomalies || []

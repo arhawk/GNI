@@ -15,6 +15,7 @@ import { KeyMetricsStrip } from './KeyMetricsStrip'
 import {
   adaptPeriodMetrics,
   collectDeduplicatedFindings,
+  extractEventAnglesByEventId,
   formatPctValue,
 } from './reportAdapter'
 import { ReportMethodologyAccordion } from './ReportMethodologyAccordion'
@@ -62,22 +63,37 @@ export function MonthlyReportContent({
     assessments.overall_situation_assessment?.executive_summary ||
     String(summaryObj.overview_text || summaryObj.judgment_text || '')
 
+  const eventAiMap = useMemo(() => extractEventAnglesByEventId(assessments), [assessments])
+
   const majorEvents: EventSummaryItem[] = useMemo(() => {
     const raw = Array.isArray(sections.major_events)
       ? (sections.major_events as Array<Record<string, unknown>>)
       : []
-    return raw.slice(0, 8).map((ev) => ({
-      event_id: String(ev.event_id || ev.id || ''),
-      title: String(ev.title || ev.canonical_title || '未命名事件'),
-      event_time: typeof ev.event_time === 'string' ? ev.event_time : null,
-      event_time_basis: typeof ev.event_time_basis === 'string' ? ev.event_time_basis : null,
-      overview_text: typeof ev.overview_text === 'string' ? ev.overview_text : null,
-      article_count: Number(ev.month_articles ?? ev.article_count ?? 0),
-      country_count: Array.isArray(ev.countries) ? ev.countries.length : Number(ev.country_count ?? 0),
-      countries: Array.isArray(ev.countries) ? ev.countries.map(String) : [],
-      evidence: Array.isArray(ev.evidence) ? (ev.evidence as EventSummaryItem['evidence']) : [],
-    }))
-  }, [sections.major_events])
+    return raw.slice(0, 8).map((ev) => {
+      const eid = String(ev.event_id || ev.id || '')
+      const cov = (ev.coverage || {}) as Record<string, unknown>
+      const covCountries = Array.isArray(cov.countries)
+        ? cov.countries.map(String)
+        : Array.isArray(ev.countries)
+          ? ev.countries.map(String)
+          : []
+      return {
+        event_id: eid,
+        title: String(ev.title || ev.canonical_title || '未命名事件'),
+        event_time: typeof ev.event_time === 'string' ? ev.event_time : null,
+        event_time_basis: typeof ev.event_time_basis === 'string' ? ev.event_time_basis : null,
+        overview_text: typeof ev.overview_text === 'string' ? ev.overview_text : null,
+        article_count: Number(ev.this_month_articles ?? ev.month_articles ?? ev.article_count ?? 0),
+        country_count: covCountries.length || Number(ev.country_count ?? 0),
+        countries: covCountries,
+        by_country_views: Array.isArray(ev.by_country_views)
+          ? (ev.by_country_views as EventSummaryItem['by_country_views'])
+          : undefined,
+        ai_interpretation: eventAiMap[eid],
+        evidence: Array.isArray(ev.evidence) ? (ev.evidence as EventSummaryItem['evidence']) : [],
+      }
+    })
+  }, [sections.major_events, eventAiMap])
 
   const topicShareChange = Array.isArray(sections.topic_share_change)
     ? (sections.topic_share_change as Array<Record<string, unknown>>)
