@@ -22,7 +22,7 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
-from gni.metrics.v1_stats import V1ArticleInput, deduplicate_v1_articles
+from gni.metrics.v1_stats import StatSnapshotRow, V1ArticleInput, deduplicate_v1_articles
 from gni.reports.risk_tagging import (
     MEDIA_TYPE_ZH,
     china_signal_score,
@@ -399,6 +399,50 @@ def _build_daily_change_attribution(
         "top_event_title": top_ev_title,
         "summary_lines": lines,
     }
+
+
+def _country_scope_stance_rows(
+    scope: list[str],
+    v1_country_rows: list[dict[str, Any]],
+    period_start: datetime,
+    period_end: datetime,
+) -> list[dict[str, Any]]:
+    """Stance rows for every monitored country, including countries with zero articles.
+
+    V1 COUNTRY snapshots only exist for countries that have articles in the window, so a
+    monitored country with no coverage would silently drop out of the table. Zero rows keep
+    the scope visible (rates are None). They live in a separate section so that
+    ``v1_stats.countries`` keeps meaning "countries that reported", which downstream
+    counts rely on.
+    """
+    scope_ids = [c.strip().upper() for c in scope if c and c.strip()]
+    by_cid = {str(r.get("scope_id")): r for r in v1_country_rows if isinstance(r, dict)}
+    generated_at = datetime.now(timezone.utc)
+    rows: list[dict[str, Any]] = []
+    for cid in dict.fromkeys(scope_ids):
+        row = by_cid.get(cid)
+        if row is None:
+            row = StatSnapshotRow(
+                period_start=period_start,
+                period_end=period_end,
+                scope_type="COUNTRY",
+                scope_id=cid,
+                article_count=0,
+                positive_count=0,
+                neutral_count=0,
+                negative_count=0,
+                unclassified_count=0,
+                positive_rate=None,
+                neutral_rate=None,
+                negative_rate=None,
+                stance_coverage_rate=None,
+                generated_at=generated_at,
+            ).to_dict()
+        rows.append(row)
+    seen = set(scope_ids)
+    rows.extend(r for r in v1_country_rows if isinstance(r, dict) and str(r.get("scope_id")) not in seen)
+    rows.sort(key=lambda r: (-int(r.get("article_count") or 0), str(r.get("scope_id") or "")))
+    return rows
 
 
 def _china_count_in_window(
@@ -1361,6 +1405,12 @@ def build_daily_report(
         },
         "sections": {
             "v1_stats": v1_snap["by_scope"],
+            "country_scope_rows": _country_scope_stance_rows(
+                countries,
+                v1_snap["by_scope"].get("countries") or [],
+                win_start,
+                win_end,
+            ),
             "daily_volume_trend": daily_volume_trend,
             "change_attribution": _build_daily_change_attribution(
                 china_n=china_n,

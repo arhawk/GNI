@@ -8,9 +8,23 @@ export function QualityGateBanner({ gate }: { gate?: ReportQualityGate }) {
   if (!gate) return null
   if (gate.status === 'passed') {
     return (
-      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
-        <span className="font-semibold">质量门禁通过</span>
-        <span className="text-emerald-700/90">
+      <div
+        role="status"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '8px',
+          padding: '8px 12px',
+          borderRadius: '8px',
+          border: '1px solid var(--ok-border)',
+          background: 'var(--ok-bg)',
+          color: 'var(--ok)',
+          fontSize: '0.8rem',
+        }}
+      >
+        <strong>质量门禁通过</strong>
+        <span>
           去重文章数 {gate.metrics?.article_count ?? 0}
           {gate.metrics?.stance_coverage_rate != null
             ? ` · 立场覆盖率 ${(gate.metrics.stance_coverage_rate * 100).toFixed(1)}%`
@@ -24,20 +38,25 @@ export function QualityGateBanner({ gate }: { gate?: ReportQualityGate }) {
   return (
     <div
       role="status"
-      className={`mb-3 rounded-lg border px-3.5 py-2.5 text-xs ${
-        isBlocked
-          ? 'border-rose-300 bg-rose-50 text-rose-900'
-          : 'border-amber-300 bg-amber-50/80 text-amber-900'
-      }`}
+      style={{
+        padding: '10px 14px',
+        borderRadius: '8px',
+        border: `1px solid ${isBlocked ? 'var(--danger-border)' : 'var(--warn-border)'}`,
+        background: isBlocked ? 'var(--danger-bg)' : 'var(--warn-bg)',
+        color: isBlocked ? 'var(--danger)' : 'var(--warn)',
+        fontSize: '0.8rem',
+      }}
     >
-      <div className="font-semibold">
+      <div style={{ fontWeight: 600 }}>
         {isBlocked ? '质量门禁阻断（需核查统计口径）' : '质量门禁提示（允许阅读，请关注数据限制）'}
       </div>
       {issues.length > 0 && (
-        <ul className="mt-1 list-disc space-y-0.5 pl-4">
-          {issues.map((item, idx) => (
-            <li key={`${item.code}-${idx}`}>{item.message}</li>
-          ))}
+        <ul style={{ margin: '6px 0 0', paddingLeft: '18px' }}>
+          {issues.map((item, idx) => {
+            const rec = item as unknown as Record<string, unknown>
+            const text = String(rec.detail || rec.message || rec.code || '')
+            return <li key={`${item.code}-${idx}`}>{text}</li>
+          })}
         </ul>
       )}
     </div>
@@ -53,13 +72,11 @@ export function WindowSpecBadge({ spec }: { spec?: ReportWindowSpec }) {
     rolling_30d: '滚动 30 天',
   }
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-      <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-        {modeLabel[spec.window_mode] ?? spec.window_mode}
-      </span>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: 'var(--muted)' }}>
+      <span className="v2-badge">{modeLabel[spec.window_mode] ?? spec.window_mode}</span>
       <span>时区：{spec.timezone}</span>
       {spec.is_partial_period && (
-        <span className="rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+        <span className="v2-badge v2-badge-hypothesis">
           未完整周期（已运行 {spec.elapsed_days}/{spec.total_days} 天 · MTD 公平环比）
         </span>
       )}

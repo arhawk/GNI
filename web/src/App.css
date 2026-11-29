@@ -1,3 +1,5 @@
+@import './styles/v2.css';
+
 .shell {
   display: grid;
   grid-template-columns: 240px 1fr;
@@ -30,9 +32,9 @@
   font-size: 0.75rem;
   padding: 0.25rem 0.65rem;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #3d8f5a 55%, var(--line));
-  color: #9dceb0;
-  background: color-mix(in srgb, #1d3a28 70%, transparent);
+  border: 1px solid var(--ok-border);
+  color: var(--ok);
+  background: var(--ok-bg);
   white-space: nowrap;
 }
 
@@ -317,7 +319,7 @@
 }
 
 .nav {
-  background: linear-gradient(180deg, #141b22 0%, #10161c 100%);
+  background: var(--bg-panel);
   border-right: 1px solid var(--line);
   padding: 1.25rem 1rem 2rem;
   display: flex;
@@ -371,8 +373,8 @@
 }
 
 .nav a.active {
-  background: #243142;
-  color: #fff;
+  background: var(--accent-soft);
+  color: var(--accent);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
@@ -1256,12 +1258,12 @@ h4 {
 }
 
 .callout {
-  background: #2a2418;
-  border: 1px solid #5a4a28;
-  color: #e8d5a8;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
   padding: 0.6rem 0.75rem;
-  border-radius: 4px;
-  font-size: 0.88rem;
+  border-radius: 6px;
+  font-size: 0.86rem;
 }
 
 .country-block,

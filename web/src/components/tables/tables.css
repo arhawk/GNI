@@ -91,15 +91,15 @@
 }
 
 .gni-seg-pos {
-  background: #3fb950;
+  background: #16a34a;
 }
 
 .gni-seg-neu {
-  background: #768390;
+  background: #94a3b8;
 }
 
 .gni-seg-neg {
-  background: #f85149;
+  background: #dc2626;
 }
 
 .gni-bar-meta {
@@ -111,17 +111,17 @@
 }
 
 .gni-c-pos {
-  color: #3fb950;
+  color: var(--ok);
   font-weight: 500;
 }
 
 .gni-c-neg {
-  color: #f85149;
+  color: var(--danger);
   font-weight: 500;
 }
 
 .gni-c-warn {
-  color: #d29922;
+  color: var(--warn);
   font-weight: 500;
 }
 
@@ -135,23 +135,23 @@
 }
 
 .gni-pill-pos {
-  background: color-mix(in srgb, #3fb950 18%, transparent);
-  color: #3fb950;
+  background: var(--ok-bg);
+  color: var(--ok);
 }
 
 .gni-pill-neu {
-  background: color-mix(in srgb, var(--muted) 20%, transparent);
-  color: var(--muted);
+  background: var(--bg-elev);
+  color: var(--text-secondary);
 }
 
 .gni-pill-neg {
-  background: color-mix(in srgb, #f85149 20%, transparent);
-  color: #f85149;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .gni-pill-warn {
-  background: color-mix(in srgb, #d29922 20%, transparent);
-  color: #d29922;
+  background: var(--warn-bg);
+  color: var(--warn);
 }
 
 .gni-tag {

@@ -78,18 +78,21 @@
 }
 
 .gni-task-pill.ok {
-  border-color: color-mix(in srgb, #3fb950 55%, var(--line));
-  color: #3fb950;
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok);
 }
 
 .gni-task-pill.warn {
-  border-color: color-mix(in srgb, #d29922 55%, var(--line));
-  color: #d29922;
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
 }
 
 .gni-task-pill.err {
-  border-color: color-mix(in srgb, #f85149 55%, var(--line));
-  color: #f85149;
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .gni-intel-panel {
@@ -156,39 +159,39 @@
 }
 
 .gni-cls-fact {
-  background: color-mix(in srgb, #3fb950 20%, transparent);
-  color: #3fb950;
-  border: 1px solid color-mix(in srgb, #3fb950 45%, transparent);
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
 }
 
 .gni-cls-obs {
-  background: color-mix(in srgb, #2ea043 18%, transparent);
-  color: #2ea043;
-  border: 1px solid color-mix(in srgb, #2ea043 45%, transparent);
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
 }
 
 .gni-cls-claim {
-  background: color-mix(in srgb, #a371f7 18%, transparent);
-  color: #a371f7;
-  border: 1px solid color-mix(in srgb, #a371f7 45%, transparent);
+  background: var(--purple-bg);
+  color: var(--purple);
+  border: 1px solid var(--purple-border);
 }
 
 .gni-cls-inference {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-border);
 }
 
 .gni-cls-hypothesis {
-  background: color-mix(in srgb, #d29922 20%, transparent);
-  color: #d29922;
-  border: 1px solid color-mix(in srgb, #d29922 45%, transparent);
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
 }
 
 .gni-cls-forecast {
-  background: color-mix(in srgb, #58a6ff 18%, transparent);
-  color: #58a6ff;
-  border: 1px solid color-mix(in srgb, #58a6ff 45%, transparent);
+  background: var(--purple-bg);
+  color: var(--purple);
+  border: 1px solid var(--purple-border);
 }
 
 .gni-finding-chain {

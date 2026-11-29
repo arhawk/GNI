@@ -22,6 +22,15 @@ export function ExplorerPage() {
   const [sentiment, setSentiment] = useState(params.get('sentiment') || '')
   const [stance, setStance] = useState(params.get('stance') || '')
   const [page, setPage] = useState(Number(params.get('page') || '1') || 1)
+  const [showFilters, setShowFilters] = useState(
+    Boolean(
+      params.get('country') ||
+        params.get('source') ||
+        params.get('topic') ||
+        params.get('sentiment') ||
+        params.get('stance'),
+    ),
+  )
   const [data, setData] = useState<ArticlesPagePayload | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -74,49 +83,66 @@ export function ExplorerPage() {
         </p>
       </div>
 
-      <SectionCard title="多维筛选">
+      <SectionCard title="文章检索与多维筛选">
         <div className="intel-filter-bar">
           <input
             type="search"
-            placeholder="搜索标题或正文…"
+            placeholder="搜索文章标题或正文…"
             value={q}
             onChange={(e) => {
               setQ(e.target.value)
               setPage(1)
             }}
+            style={{ minWidth: '240px', flex: '1 1 240px' }}
           />
-          <select
-            value={country}
-            onChange={(e) => {
-              setCountry(e.target.value)
-              setPage(1)
-            }}
+          <button
+            type="button"
+            className="gni-btn-secondary"
+            aria-expanded={showFilters}
+            onClick={() => setShowFilters((v) => !v)}
           >
-            <option value="">全部国家</option>
-            {['US', 'RU', 'DE', 'IN', 'AU'].map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            placeholder="媒体名称 / ID"
-            value={source}
-            onChange={(e) => {
-              setSource(e.target.value)
-              setPage(1)
-            }}
-          />
-          <input
-            type="text"
-            placeholder="议题 ID (如 trade_tariff)"
-            value={topic}
-            onChange={(e) => {
-              setTopic(e.target.value)
-              setPage(1)
-            }}
-          />
+            {showFilters ? '收起筛选 ▴' : '更多筛选 ▾'}
+          </button>
+          {(q || country || source || topic || sentiment || stance) && (
+            <button type="button" className="gni-btn-secondary" onClick={resetFilters}>
+              重置
+            </button>
+          )}
+        </div>
+        {showFilters && (
+          <div className="intel-filter-bar" style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
+            <select
+              value={country}
+              onChange={(e) => {
+                setCountry(e.target.value)
+                setPage(1)
+              }}
+            >
+              <option value="">全部国家</option>
+              {['US', 'RU', 'DE', 'IN', 'AU'].map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              placeholder="媒体名称 / ID"
+              value={source}
+              onChange={(e) => {
+                setSource(e.target.value)
+                setPage(1)
+              }}
+            />
+            <input
+              type="text"
+              placeholder="议题 ID (如 tariffs_trade_war)"
+              value={topic}
+              onChange={(e) => {
+                setTopic(e.target.value)
+                setPage(1)
+              }}
+            />
           <select
             value={sentiment}
             onChange={(e) => {
@@ -143,10 +169,8 @@ export function ExplorerPage() {
             <option value="Negative">Negative</option>
             <option value="Unclassified">Unclassified</option>
           </select>
-          <button type="button" className="intel-btn" onClick={resetFilters}>
-            重置筛选
-          </button>
         </div>
+        )}
       </SectionCard>
 
       {loading && <LoadingState label="检索文章与证据中…" />}
