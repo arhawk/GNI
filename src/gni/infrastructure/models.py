@@ -747,3 +747,35 @@ class ReportNarrativeTask(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
+
+class ReportJudgmentLedger(Base):
+    """Verifiable outlook judgments issued by monthly reports and their deterministic follow-up verdicts.
+
+    Verdicts are computed from article-level counts only (never from LLM output).
+    """
+
+    __tablename__ = "report_judgment_ledger"
+    __table_args__ = (
+        UniqueConstraint("report_type", "period", "judgment_id", name="uq_report_judgment_ledger"),
+    )
+
+    id: Mapped[str] = mapped_column(PortableUUID, primary_key=True, default=lambda: str(uuid4()))
+    report_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # monthly
+    period: Mapped[str] = mapped_column(String(64), nullable=False, index=True)  # issuing period
+    judgment_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    claim: Mapped[str] = mapped_column(Text, nullable=False)
+    information_type: Mapped[str] = mapped_column(String(32), nullable=False, default="forecast")
+    signal_state: Mapped[str | None] = mapped_column(String(32))
+    expected_window: Mapped[str | None] = mapped_column(String(128))
+    subject_kind: Mapped[str | None] = mapped_column(String(16))  # country | topic
+    subject_id: Mapped[str | None] = mapped_column(String(128))
+    expected_direction: Mapped[str | None] = mapped_column(String(16))  # up | down | persist | reversal
+    baseline_value: Mapped[int | None] = mapped_column(Integer)
+    baseline_prev: Mapped[int | None] = mapped_column(Integer)
+    issued_period_end: Mapped[str] = mapped_column(String(10), nullable=False, index=True)  # YYYY-MM-DD, exclusive
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    verified_period: Mapped[str | None] = mapped_column(String(64))
+    verdict_note: Mapped[str | None] = mapped_column(Text)
+    error_reason: Mapped[str | None] = mapped_column(Text)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

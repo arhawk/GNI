@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 # Affirmative misuse only — disclaimer may contain negated forms of similar words.
+# Deterministic event analysis stages (weekly/monthly). Rules live in reports/weekly.py.
+EVENT_ANALYSIS_STAGES = ("Emerging", "Spreading", "Peak", "Sustained", "Declining", "Dormant", "Unknown")
+
 FORBIDDEN_PHRASES = (
     "对华总分",
     "综合舆情指数",
@@ -179,6 +182,22 @@ def validate_weekly_report(payload: dict[str, Any]) -> dict[str, Any]:
     banned_hit = next((p for p in FORBIDDEN_PHRASES if p in body_wo_disclaimer), None)
     ok("no_forbidden_claims", banned_hit is None, banned_hit or "")
 
+    conc = sections.get("source_concentration")
+    ok("section_source_concentration", isinstance(conc, dict), "missing source_concentration")
+    if isinstance(conc, dict) and conc.get("total_articles"):
+        top1 = float(conc.get("top1_share_pct") or 0.0)
+        top3 = float(conc.get("top3_share_pct") or 0.0)
+        ok(
+            "source_concentration_bounds",
+            0.0 <= top1 <= top3 <= 100.0 + 1e-6,
+            f"top1={top1} top3={top3}",
+        )
+    stages_ok = all(
+        isinstance(e, dict) and e.get("analysis_stage") in EVENT_ANALYSIS_STAGES
+        for e in (sections.get("event_evolution") or [])
+    )
+    ok("event_stage_valid", stages_ok, "analysis_stage missing or outside 7-stage enum")
+
     _check_assessments_block(payload, ok)
     return {"ok": len(errors) == 0, "checks": checks, "errors": errors}
 
@@ -232,6 +251,17 @@ def validate_monthly_report(payload: dict[str, Any]) -> dict[str, Any]:
     body_wo_disclaimer = overview.replace(str(payload.get("disclaimer") or ""), "")
     banned_hit = next((p for p in FORBIDDEN_PHRASES if p in body_wo_disclaimer), None)
     ok("no_forbidden_claims", banned_hit is None, banned_hit or "")
+
+    conc = sections.get("source_concentration")
+    ok("section_source_concentration", isinstance(conc, dict), "missing source_concentration")
+    if isinstance(conc, dict) and conc.get("total_articles"):
+        top1 = float(conc.get("top1_share_pct") or 0.0)
+        top3 = float(conc.get("top3_share_pct") or 0.0)
+        ok(
+            "source_concentration_bounds",
+            0.0 <= top1 <= top3 <= 100.0 + 1e-6,
+            f"top1={top1} top3={top3}",
+        )
 
     _check_assessments_block(payload, ok)
     return {"ok": len(errors) == 0, "checks": checks, "errors": errors}

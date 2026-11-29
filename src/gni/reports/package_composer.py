@@ -32,27 +32,27 @@ DAILY_CHAPTER_DEFS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 
 WEEKLY_CHAPTER_DEFS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("chapter_1_weekly_executive", "1. Weekly Executive Assessment", ("overall_situation_assessment",)),
-    ("chapter_2_attention_changes", "2. Global Attention Changes", ("change_detection_assessment",)),
-    ("chapter_3_event_evolution", "3. Major Event Evolution", ("event_analysis",)),
+    ("chapter_1_weekly_executive", "1. Weekly Executive Assessment", ("overall_situation_assessment", "change_detection_assessment")),
+    ("chapter_2_major_events", "2. Major Events Review", ("event_analysis",)),
+    ("chapter_3_event_evolution", "3. Event Evolution", ()),
     ("chapter_4_country_comparison", "4. Cross-country Comparison", ("country_comparison",)),
-    ("chapter_5_topic_narrative_trends", "5. Topic & Narrative Trends", ("topic_analysis", "narrative_analysis")),
+    ("chapter_5_topic_narrative_trends", "5. Topic Trends", ("topic_analysis",)),
     ("chapter_6_stance_changes", "6. Sentiment & Stance Changes", ("sentiment_stance_analysis",)),
-    ("chapter_7_emerging_risks", "7. Emerging Risks & Signals", ("risk_signal_assessment",)),
-    ("chapter_8_outlook_priorities", "8. Outlook & Next Week Priorities", ("outlook_assessment",)),
-    ("appendix", "9. Data Coverage & Methodology", ()),
+    ("chapter_7_emerging_risks", "7. Emerging Risks & Outlook", ("risk_signal_assessment", "outlook_assessment")),
+    ("appendix", "8. Data Coverage & Methodology", ()),
+    ("chapter_9_research_implications", "9. Research Implications", ("narrative_analysis",)),
 )
 
 MONTHLY_CHAPTER_DEFS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("chapter_1_monthly_executive", "1. Monthly Executive Assessment", ("overall_situation_assessment",)),
-    ("chapter_2_attention_landscape", "2. Global Attention Landscape", ("change_detection_assessment",)),
+    ("chapter_2_attention_landscape", "2. Global Attention Landscape", ("change_detection_assessment", "topic_analysis")),
     ("chapter_3_event_retrospective", "3. Major Event Retrospective", ("event_analysis",)),
     ("chapter_4_country_analysis", "4. Country-Level Analysis", ("country_comparison",)),
     ("chapter_5_narrative_landscape", "5. Narrative Landscape", ("narrative_analysis",)),
-    ("chapter_6_topic_structural", "6. Topic Structural Changes", ("topic_analysis",)),
-    ("chapter_7_stance_trends", "7. Sentiment & Stance Trends", ("sentiment_stance_analysis",)),
-    ("chapter_8_strategic_outlook", "8. Strategic Signals & Outlook", ("risk_signal_assessment", "outlook_assessment")),
-    ("appendix", "9. Methodology & Limitations", ()),
+    ("chapter_6_stance_trends", "6. Sentiment & Stance Long-term Trends", ("sentiment_stance_analysis",)),
+    ("chapter_7_strategic_risks", "7. Emerging Risks & Strategic Signals", ("risk_signal_assessment",)),
+    ("chapter_8_strategic_outlook", "8. Outlook", ("outlook_assessment",)),
+    ("appendix", "9. Data Coverage & Methodology", ()),
 )
 
 _CHAPTER_DEFS_BY_TYPE = {
@@ -461,16 +461,16 @@ def build_report_package(
         "chapter_2_key_developments": _viz("event_timeline"),
         "chapter_3_global_situation": _viz("country_bar", "topic_delta"),
         "chapter_4_key_changes_anomalies": _viz("trend_line", "stance_stacked"),
-        "chapter_2_attention_changes": _viz("trend_line"),
-        "chapter_2_attention_landscape": _viz("trend_line"),
+        "chapter_1_weekly_executive": _viz("trend_line"),
+        "chapter_2_attention_landscape": _viz("trend_line", "topic_delta"),
+        "chapter_2_major_events": _viz("event_timeline"),
         "chapter_3_event_evolution": _viz("event_timeline"),
         "chapter_3_event_retrospective": _viz("event_timeline"),
         "chapter_4_country_comparison": _viz("country_bar"),
         "chapter_4_country_analysis": _viz("country_bar"),
         "chapter_5_topic_narrative_trends": _viz("topic_delta"),
-        "chapter_6_topic_structural": _viz("topic_delta"),
         "chapter_6_stance_changes": _viz("stance_stacked"),
-        "chapter_7_stance_trends": _viz("stance_stacked"),
+        "chapter_6_stance_trends": _viz("stance_stacked"),
     }
 
     built_sections: list[ReportSectionContract] = []
@@ -533,6 +533,43 @@ def build_report_package(
             limitations.append("立场比例分母仅含已分类文章（Positive/Neutral/Negative），Unclassified 独立统计并展示覆盖率。")
 
         sec_summary = str((primary or {}).get("executive_summary") or "")
+        if rt == "weekly" and ch_id == "chapter_3_event_evolution":
+            evo_lines = [
+                f"{ev.get('title') or ev.get('event_id')}：阶段 {ev.get('analysis_stage', 'Unknown')}，"
+                f"本周 {ev.get('this_week_articles', 0)} 篇 / 上周 {ev.get('prev_week_articles', 0)} 篇，"
+                f"新增国家 {ev.get('new_country_count', 0)} 个"
+                for ev in (sections_raw.get("event_evolution") or [])
+                if isinstance(ev, dict)
+            ]
+            sec_summary = "；".join(evo_lines[:6]) or "本周无可演化的重点事件（确定性报道增量为空）。"
+        if rt == "monthly" and ch_id == "chapter_2_attention_landscape":
+            conc = sections_raw.get("source_concentration") or {}
+            new_c = sections_raw.get("new_countries") or []
+            growth = summary_kpis.get("mom_growth_pct")
+            top_shift = (sections_raw.get("topic_share_change") or [])[:3]
+            shift_txt = "；".join(
+                f"{t.get('topic')} {t.get('delta_pp', 0):+}pp" for t in top_shift if isinstance(t, dict)
+            )
+            if conc.get("total_articles"):
+                sec_summary = (
+                    f"全月涉华 {conc.get('total_articles')} 篇，月环比 "
+                    + (f"{growth:+}%" if isinstance(growth, (int, float)) else "不适用（上月无样本）")
+                    + f"；Top1 来源占比 {conc.get('top1_share_pct', 0)}%，Top3 占比 {conc.get('top3_share_pct', 0)}%；"
+                    + "本月新进入国家："
+                    + (", ".join(str(c) for c in new_c) if new_c else "无")
+                    + (f"；主题占比变化最大：{shift_txt}" if shift_txt else "")
+                    + "。"
+                )
+        if rt == "weekly" and ch_id == "appendix":
+            conc = sections_raw.get("source_concentration") or {}
+            new_c = sections_raw.get("new_countries") or []
+            if conc.get("total_articles"):
+                sec_summary = (
+                    f"来源集中度：Top1 占比 {conc.get('top1_share_pct', 0)}%，Top3 占比 {conc.get('top3_share_pct', 0)}%，"
+                    f"活跃来源 {conc.get('unique_sources', 0)} 个；本周新进入国家："
+                    + (", ".join(str(c) for c in new_c) if new_c else "无")
+                    + "。"
+                )
         if not sec_summary and ch_id.startswith("chapter_1_"):
             sec_summary = str((sections_raw.get("summary") or {}).get("judgment_text") or (sections_raw.get("summary") or {}).get("overview_text") or "")
 
@@ -593,7 +630,7 @@ def build_report_package(
             "quality_gate": qg,
             "window_spec": payload.get("window_spec") or {},
         },
-        limitations=built_sections[-1].limitations if built_sections else [],
+        limitations=next((sec.limitations for sec in built_sections if sec.section_id == "appendix"), []),
         generation_status=gen_status,  # type: ignore[arg-type]
         validation_status=val_status,  # type: ignore[arg-type]
         validation_notes=[str(w.get("detail") or w.get("message") or "") for w in (qg.get("warnings") or []) if isinstance(w, dict)],

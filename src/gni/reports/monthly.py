@@ -30,7 +30,15 @@ from gni.metrics.definitions import (
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
 from gni.reports.validate import validate_monthly_report
 from gni.reports.window import resolve_display_event_time
-from gni.reports.weekly import _aware, _fmt_pct, _in_window, _source_bucket, _upsert_snapshot
+from gni.reports.weekly import (
+    _aware,
+    _fmt_pct,
+    _in_window,
+    _source_bucket,
+    _source_concentration_block,
+    _topic_share_change,
+    _upsert_snapshot,
+)
 
 SCHEMA_VERSION = "monthly_report_schema_v1"
 DISCLAIMER = (
@@ -185,6 +193,15 @@ def build_monthly_report(
     for t in sorted(set(topic_this) | set(topic_last), key=lambda x: -topic_this.get(x, 0)):
         cur, prev = topic_this.get(t, 0), topic_last.get(t, 0)
         topic_mom.append({"topic": t, "this_month": cur, "last_month": prev, "delta": cur - prev})
+
+    # Deterministic attention-landscape extensions (article-level; V1.0 functions untouched)
+    topic_share_change = _topic_share_change(topic_this, topic_last)
+    source_concentration = _source_concentration_block(this_m, sources)
+    last_month_countries = {
+        (sources[a.source_id].country_id if a.source_id in sources else "??") for a in last_m
+    }
+    new_countries = sorted(set(by_country) - last_month_countries)
+    mom_growth_pct = round((len(this_m) - len(last_m)) / len(last_m) * 100.0, 1) if last_m else None
 
     # Month-window filtered events with full retrospective evidence
     events = list_events(
@@ -429,6 +446,9 @@ def build_monthly_report(
             "v1_stats_prev": v1_prev["by_scope"],
             "historical_v1_stats": historical_v1_stats,
             "country_profiles": country_profiles,
+            "topic_share_change": topic_share_change[:20],
+            "source_concentration": source_concentration,
+            "new_countries": new_countries,
             "narrative_landscape": narrative_landscape,
             "summary": {
                 "overview_text": overview,
@@ -438,6 +458,7 @@ def build_monthly_report(
                     "delta": len(this_m) - len(last_m),
                     "reporting_countries": len(by_country),
                     "major_events": len(major),
+                    "mom_growth_pct": mom_growth_pct,
                     "months_with_history": months_with_history,
                 },
                 "source_buckets": dict(by_bucket),
@@ -502,6 +523,34 @@ def build_monthly_report(
 
     from gni.reports.package_composer import build_report_package, extract_report_visualizations
     from gni.reports.quality_gate import evaluate_report_quality_gate
+
+    from gni.reports.judgment_ledger import (
+        build_judgment_review,
+        record_issued_judgments,
+        verify_due_judgments,
+    )
+
+    period_start_date = win_start.date().isoformat()
+    period_end_date = win_end.date().isoformat()
+    if analyze:
+        # Writes happen only on explicit analysis runs; read-only GETs never mutate the ledger.
+        verify_due_judgments(
+            session,
+            report_type="monthly",
+            period=period,
+            period_start_date=period_start_date,
+            payload=payload,
+        )
+        record_issued_judgments(
+            session,
+            report_type="monthly",
+            period=period,
+            period_end_date=period_end_date,
+            payload=payload,
+        )
+    payload["sections"]["judgment_review"] = build_judgment_review(
+        session, report_type="monthly", period=period
+    )
 
     payload["window_spec"] = win_spec.to_dict()
     if win_spec.is_partial_period:

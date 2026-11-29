@@ -440,55 +440,125 @@ function PeriodBrief({
   onGenerate: (force: boolean) => void
   onRetryFailed: (tasks: string[]) => void
 }) {
-  const isMonthly = tab === 'monthly'
-  const s = data.sections as {
-    v1_stats?: V1StatsByScope
-    v1_stats_prev?: V1StatsByScope
-    historical_v1_stats?: Array<Record<string, unknown>>
-    country_profiles?: Array<Record<string, unknown>>
-    narrative_landscape?: {
-      dominant_frames?: Array<{ frame: string; count: number }>
-      emerging_frames?: Array<{ frame: string; this_month: number; last_month: number }>
-      fading_frames?: Array<{ frame: string; this_month: number; last_month: number }>
-      note?: string
-    }
-    summary?: {
-      overview_text?: string
-      kpis?: Record<string, number>
-      source_buckets?: Record<string, number>
-      outlook?: string
-    }
-    major_events?: Array<Record<string, unknown>>
-    topic_trends?: Array<Record<string, unknown>>
-    event_evolution?: Array<Record<string, unknown>>
-    cross_country_narrative?: unknown
-    sentiment_stance?: { note?: string; by_country_sentiment?: Record<string, Record<string, number>> }
-    signals?: Array<Record<string, unknown>>
-    quality?: { notes?: string[]; months_with_history?: number; missing_months?: string[] }
+  if (tab === 'monthly') {
+    return (
+      <MonthlyPeriodBrief
+        data={data}
+        selectedDate={selectedDate}
+        analyzing={analyzing}
+        analyzeError={analyzeError}
+        onGenerate={onGenerate}
+        onRetryFailed={onRetryFailed}
+      />
+    )
   }
+  return (
+    <WeeklyPeriodBrief
+      data={data}
+      selectedDate={selectedDate}
+      analyzing={analyzing}
+      analyzeError={analyzeError}
+      onGenerate={onGenerate}
+      onRetryFailed={onRetryFailed}
+    />
+  )
+}
+
+type WeeklySections = {
+  v1_stats?: V1StatsByScope
+  v1_stats_prev?: V1StatsByScope
+  historical_v1_stats?: Array<Record<string, unknown>>
+  summary?: {
+    overview_text?: string
+    kpis?: Record<string, number>
+    outlook?: string
+  }
+  major_events?: Array<Record<string, unknown>>
+  event_evolution?: Array<Record<string, unknown>>
+  cross_country_narrative?: unknown
+  topic_share_change?: Array<{ topic: string; share_this_pct: number; share_last_pct: number; delta_pp: number }>
+  source_concentration?: {
+    total_articles: number
+    unique_sources: number
+    top1_share_pct: number
+    top3_share_pct: number
+    top_sources: Array<{ source_name: string; country_id: string | null; article_count: number; share_pct: number }>
+  }
+  new_countries?: string[]
+  country_issue_matrix?: { note?: string; by_country?: Record<string, Record<string, number>> }
+  sentiment_stance?: { note?: string }
+  signals?: Array<Record<string, unknown>>
+  quality?: { notes?: string[] }
+}
+
+const EVENT_STAGE_LABEL: Record<string, string> = {
+  Emerging: '萌芽',
+  Spreading: '扩散',
+  Peak: '高峰',
+  Sustained: '持续',
+  Declining: '回落',
+  Dormant: '沉寂',
+  Unknown: '未判定',
+}
+
+function StageBadge({ stage }: { stage?: unknown }) {
+  const key = typeof stage === 'string' && stage ? stage : 'Unknown'
+  return (
+    <span className="gni-pill" title={`事件阶段：${key}（确定性规则判定）`}>
+      {EVENT_STAGE_LABEL[key] || key}
+    </span>
+  )
+}
+
+function WeeklyPeriodBrief({
+  data,
+  selectedDate,
+  analyzing,
+  analyzeError,
+  onGenerate,
+  onRetryFailed,
+}: {
+  data: PeriodReport
+  selectedDate: string
+  analyzing: boolean
+  analyzeError: string | null
+  onGenerate: (force: boolean) => void
+  onRetryFailed: (tasks: string[]) => void
+}) {
+  const s = data.sections as WeeklySections
   const nar = data.narratives || {}
-  const kpis = s.summary?.kpis || {}
   const assessments = data.assessments || {}
   const assessmentsMeta = data.assessments_meta
   const pkgRefs = (data.report_package as { evidence_refs?: Array<Record<string, unknown>> } | undefined)?.evidence_refs
+  const conc = s.source_concentration
+  const narrativeAnalysis = assessments.narrative_analysis
+
+  const matrixRows = Object.entries(s.country_issue_matrix?.by_country || {})
+  const topicTotals = new Map<string, number>()
+  for (const [, row] of matrixRows) {
+    for (const [t, n] of Object.entries(row)) topicTotals.set(t, (topicTotals.get(t) || 0) + n)
+  }
+  const matrixTopics = [...topicTotals.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([t]) => t)
 
   return (
     <article className="daily-brief">
       <header className="brief-hero">
-        <ReportExportBar cadence={tab} period={data.period} selectedDate={selectedDate} />
-        <h1>
-          {isMonthly ? '每月战略研判 · Monthly Strategic Review' : '每周变化分析 · Weekly Intelligence Report'}
-        </h1>
+        <ReportExportBar cadence="weekly" period={data.period} selectedDate={selectedDate} />
+        <h1>每周变化分析 · Weekly Intelligence Report</h1>
         <WindowSpecBadge spec={data.window_spec} />
         <QualityGateBanner gate={data.quality_gate} />
         <p className="callout">{data.disclaimer}</p>
         {!assessments.overall_situation_assessment && <p>{s.summary?.overview_text || nar.executive}</p>}
       </header>
 
-      <PeriodExecutiveOverview cadence={tab} v1Global={s.v1_stats?.global} kpis={kpis} />
+      <PeriodExecutiveOverview cadence="weekly" v1Global={s.v1_stats?.global} kpis={s.summary?.kpis || {}} />
 
+      {/* Chapter 1 */}
       <section className="brief-section">
-        <h2>{isMonthly ? '1 · 月度战略总评（Monthly Executive Assessment）' : '1 · 周度综合研判（Weekly Executive Summary）'}</h2>
+        <h2>1 · 周度综合研判（Weekly Executive Summary）</h2>
         <IntelligenceHeader
           assessments={assessments}
           assessmentsMeta={assessmentsMeta}
@@ -496,73 +566,112 @@ function PeriodBrief({
           analyzeError={analyzeError}
           onGenerate={onGenerate}
           onRetryFailed={onRetryFailed}
-          title={isMonthly ? '月度战略总评与核心发现' : '周度核心变化与综合研判（本周 vs 上周）'}
+          title="周度核心变化与综合研判（本周 vs 上周）"
         />
         <CuratedEvidencePanel refs={pkgRefs as never} />
+        {(s.historical_v1_stats || []).length > 0 && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <h3>近 4 周文章级重算序列</h3>
+            {data.visualizations?.trend_line && (
+              <div style={{ marginBottom: '0.75rem' }}>
+                <TrendLineChart data={data.visualizations.trend_line} />
+              </div>
+            )}
+            <p className="muted small">近 4 周逐周 V1.0 文章级统计；缺失周如实标 0，不伪装成趋势。</p>
+            <div className="gni-table-wrap">
+              <table className="gni-table">
+                <thead>
+                  <tr>
+                    <th>周期</th>
+                    <th className="gni-num">唯一文章数</th>
+                    <th className="gni-num">正面 %</th>
+                    <th className="gni-num">中性 %</th>
+                    <th className="gni-num">负面 %</th>
+                    <th className="gni-num">立场覆盖率</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(s.historical_v1_stats || []).map((row, idx) => (
+                    <tr key={String(row.label || idx)}>
+                      <td className="gni-mono">{String(row.label || '—')}</td>
+                      <td className="gni-num">
+                        <strong>{String(row.article_count ?? 0)}</strong>
+                      </td>
+                      <td className="gni-num">{row.positive_pct != null ? `${row.positive_pct}%` : '—'}</td>
+                      <td className="gni-num">{row.neutral_pct != null ? `${row.neutral_pct}%` : '—'}</td>
+                      <td className="gni-num">{row.negative_pct != null ? `${row.negative_pct}%` : '—'}</td>
+                      <td className="gni-num">{row.stance_coverage_pct != null ? `${row.stance_coverage_pct}%` : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
-      {(s.historical_v1_stats || []).length > 0 && (
-        <section className="brief-section">
-          <h2>{isMonthly ? '2 · 全球关注格局与近 6 个月文章级重算序列' : '2 · 近 4 周文章级重算趋势序列'}</h2>
-          {data.visualizations?.trend_line && (
-            <div style={{ marginBottom: '0.75rem' }}>
-              <TrendLineChart data={data.visualizations.trend_line} />
-            </div>
-          )}
-          <p className="muted small">
-            {isMonthly
-              ? '所有月度统计均直接基于文章级 V1.0 口径重算（不合并周报）；缺失月份如实标 0，不伪装成趋势。'
-              : '近 4 周逐周 V1.0 文章级统计；缺失周如实标 0，不伪装成趋势。'}
-          </p>
-          <div className="gni-table-wrap">
-            <table className="gni-table">
-              <thead>
-                <tr>
-                  <th>{isMonthly ? '月份' : '周期'}</th>
-                  <th className="gni-num">唯一文章数</th>
-                  <th className="gni-num">正面 %</th>
-                  <th className="gni-num">中性 %</th>
-                  <th className="gni-num">负面 %</th>
-                  <th className="gni-num">立场覆盖率</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(s.historical_v1_stats || []).map((row, idx) => (
-                  <tr key={String(row.month || row.label || idx)}>
-                    <td className="gni-mono">{String(row.month || row.label || '—')}</td>
-                    <td className="gni-num">
-                      <strong>{String(row.article_count ?? 0)}</strong>
-                    </td>
-                    <td className="gni-num">{row.positive_pct != null ? `${row.positive_pct}%` : '—'}</td>
-                    <td className="gni-num">{row.neutral_pct != null ? `${row.neutral_pct}%` : '—'}</td>
-                    <td className="gni-num">{row.negative_pct != null ? `${row.negative_pct}%` : '—'}</td>
-                    <td className="gni-num">
-                      {row.stance_coverage_pct != null ? `${row.stance_coverage_pct}%` : '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
+      {/* Chapter 2 */}
       <section className="brief-section">
-        <h2>{isMonthly ? '3 · 重大事件回顾（Major Event Retrospective）' : '3 · 本周重点事件与演化（Major Event Evolution）'}</h2>
-        <EventInterpretationCards
-          assessment={assessments.event_analysis}
-          heading={isMonthly ? '月度重大事件阶段性回顾' : '本周事件演化分析（事件本体 vs 媒体关注 vs 跟进时间）'}
-        />
-        {!isMonthly && (s.event_evolution || []).length > 0 && (
+        <h2>2 · 本周重大事件回顾（Major Events Review）</h2>
+        <EventInterpretationCards assessment={assessments.event_analysis} heading="本周重点事件解读" />
+        {(s.major_events || []).length > 0 ? (
           <div className="gni-table-wrap" style={{ marginTop: '0.6rem' }}>
             <table className="gni-table">
               <thead>
                 <tr>
                   <th>事件</th>
+                  <th>当前阶段</th>
                   <th className="gni-num">本周篇数</th>
-                  <th className="gni-num">上周篇数</th>
-                  <th>覆盖国家</th>
-                  <th>报道增量说明</th>
+                  <th className="gni-num">覆盖国家</th>
+                  <th className="gni-num">来源数</th>
+                  <th>事件状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(s.major_events || []).map((ev, idx) => {
+                  const cov = (ev.coverage as { country_count?: number; source_count?: number } | undefined) || {}
+                  return (
+                    <tr key={String(ev.event_id || ev.id || idx)}>
+                      <td>
+                        {ev.href ? <Link to={String(ev.href)}>{String(ev.title || '—')}</Link> : String(ev.title || '—')}
+                      </td>
+                      <td>
+                        <StageBadge stage={ev.analysis_stage} />
+                      </td>
+                      <td className="gni-num">
+                        <strong>{String(ev.this_week_articles ?? 0)}</strong>
+                      </td>
+                      <td className="gni-num">{String(cov.country_count ?? '—')}</td>
+                      <td className="gni-num">{String(cov.source_count ?? '—')}</td>
+                      <td className="small muted">{String(ev.status || '—')}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="muted small">窗口内无事件卡。</p>
+        )}
+      </section>
+
+      {/* Chapter 3 */}
+      <section className="brief-section">
+        <h2>3 · 事件演化（Event Evolution）</h2>
+        <p className="muted small">
+          事件本体阶段、报道关注变化与国别跟进分列呈现；阶段由文章级计数与首次出现时间的确定性规则判定。
+        </p>
+        {(s.event_evolution || []).length > 0 ? (
+          <div className="gni-table-wrap">
+            <table className="gni-table">
+              <thead>
+                <tr>
+                  <th>事件</th>
+                  <th>事件阶段</th>
+                  <th className="gni-num">本周报道</th>
+                  <th className="gni-num">上周报道</th>
+                  <th className="gni-num">新增国家</th>
+                  <th>国别跟进</th>
                 </tr>
               </thead>
               <tbody>
@@ -571,134 +680,35 @@ function PeriodBrief({
                     <td>
                       <Link to={`/events/${String(ev.event_id || '')}`}>{String(ev.title || '—')}</Link>
                     </td>
+                    <td>
+                      <StageBadge stage={ev.analysis_stage} />
+                    </td>
                     <td className="gni-num">
                       <strong>{String(ev.this_week_articles ?? 0)}</strong>
                     </td>
                     <td className="gni-num muted">{String(ev.prev_week_articles ?? 0)}</td>
-                    <td className="small">{Array.isArray(ev.countries) ? ev.countries.join(', ') : '—'}</td>
-                    <td className="small muted">{String(ev.coverage_focus_note || '')}</td>
+                    <td className="gni-num">{String(ev.new_country_count ?? 0)}</td>
+                    <td className="small">
+                      {Array.isArray(ev.countries) && ev.countries.length > 0 ? ev.countries.join(', ') : '—'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        ) : (
+          <p className="muted small">本周无可演化的重点事件。</p>
         )}
-        <details style={{ marginTop: '0.5rem' }}>
-          <summary className="muted small">
-            查看窗口内全部重点事件列表（{(s.major_events || []).length}）
-          </summary>
-          <ul className="event-list">
-            {(s.major_events || []).slice(0, 10).map((ev) => (
-              <li key={String(ev.event_id || ev.id)}>
-                {ev.href ? (
-                  <Link to={String(ev.href)}>{String(ev.title)}</Link>
-                ) : (
-                  String(ev.title)
-                )}{' '}
-                <span className="muted small">
-                  · 重要度 {String(ev.importance_score ?? '—')} · 关联 {String(ev.article_count ?? 0)} 篇
-                </span>
-              </li>
-            ))}
-            {(s.major_events || []).length === 0 && <li className="muted">窗口内无事件卡</li>}
-          </ul>
-        </details>
       </section>
 
+      {/* Chapter 4 */}
       <section className="brief-section">
-        <h2>{isMonthly ? '4 · 长期议题结构与趋势（Topic Trends）' : '4 · 议题趋势变化解释（Topic Trend Interpretation）'}</h2>
-        <TopicTrendAnalysisBlock
-          assessment={assessments.topic_analysis}
-          title={isMonthly ? '长期议题结构变化与持续性分析' : '本周 vs 上周议题变化原因解释'}
-          dataSlot={
-            s.v1_stats && s.v1_stats_prev ? (
-              <TrendDeltaTable
-                current={s.v1_stats.topics || []}
-                previous={s.v1_stats_prev.topics || []}
-                dimensionLabel="15 议题（量变与态度变分离）"
-                showBoard
-              />
-            ) : undefined
-          }
-        />
-      </section>
-
-      <section className="brief-section">
-        <h2>
-          {isMonthly
-            ? '5 · 国别媒体画像与叙事格局（Country-Level & Narrative Landscape）'
-            : '5 · 跨国叙事横向比较（Cross-country Narrative Comparison）'}
-        </h2>
+        <h2>4 · 跨国叙事横向比较（Cross-country Narrative Comparison）</h2>
         <CrossCountryAnalysisBlock
           assessment={assessments.country_comparison}
-          title={isMonthly ? '国别监测媒体画像与主导/新兴叙事格局' : '同事件 / 同议题跨国叙事比较'}
+          title="同事件 / 同议题跨国叙事比较"
           dataSlot={
-            isMonthly ? (
-              <div>
-                {(s.country_profiles || []).length > 0 && (
-                  <div className="gni-table-wrap">
-                    <table className="gni-table">
-                      <thead>
-                        <tr>
-                          <th>国家</th>
-                          <th className="gni-num">本月篇数</th>
-                          <th className="gni-num">环比 Δ</th>
-                          <th className="gni-num">负面率</th>
-                          <th className="gni-num">覆盖率</th>
-                          <th>样本状态</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(s.country_profiles || []).map((cp) => (
-                          <tr key={String(cp.country_id)}>
-                            <td>
-                              <Link to={`/countries?c=${encodeURIComponent(String(cp.country_id))}`}>
-                                <strong>{String(cp.country_id)}</strong>
-                              </Link>
-                            </td>
-                            <td className="gni-num">{String(cp.article_count ?? 0)}</td>
-                            <td className="gni-num">{String(cp.delta ?? 0)}</td>
-                            <td className="gni-num">{fmtPct(cp.negative_rate as number | null)}</td>
-                            <td className="gni-num">{fmtPct(cp.stance_coverage_rate as number | null)}</td>
-                            <td className="small muted">{cp.sample_sufficient ? '可用' : '样本不足'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                {s.narrative_landscape && (
-                  <div className="gni-two-col" style={{ marginTop: '0.6rem' }}>
-                    <div className="gni-kv-box">
-                      <div className="gni-kv-label">主导叙事框架（Dominant）</div>
-                      <div className="small">
-                        {(s.narrative_landscape.dominant_frames || [])
-                          .slice(0, 6)
-                          .map((f) => `${f.frame} (${f.count})`)
-                          .join(' · ') || '—'}
-                      </div>
-                    </div>
-                    <div className="gni-kv-box">
-                      <div className="gni-kv-label">新兴 / 减弱框架（Emerging vs Fading）</div>
-                      <div className="small">
-                        升温：
-                        {(s.narrative_landscape.emerging_frames || [])
-                          .slice(0, 4)
-                          .map((f) => `${f.frame} (${f.last_month}→${f.this_month})`)
-                          .join(' · ') || '—'}
-                      </div>
-                      <div className="muted small">
-                        减弱：
-                        {(s.narrative_landscape.fading_frames || [])
-                          .slice(0, 4)
-                          .map((f) => `${f.frame} (${f.last_month}→${f.this_month})`)
-                          .join(' · ') || '—'}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : Array.isArray(s.cross_country_narrative) && s.cross_country_narrative.length > 0 ? (
+            Array.isArray(s.cross_country_narrative) && s.cross_country_narrative.length > 0 ? (
               <div className="gni-table-wrap">
                 <table className="gni-table">
                   <thead>
@@ -730,8 +740,92 @@ function PeriodBrief({
         />
       </section>
 
+      {/* Chapter 5 */}
       <section className="brief-section">
-        <h2>{isMonthly ? '6 · 长期对华立场趋势（Long-term Stance Trends）' : '6 · 情感与对华立场变化（Sentiment & Stance Changes）'}</h2>
+        <h2>5 · 议题趋势变化解释（Topic Trends）</h2>
+        <TopicTrendAnalysisBlock
+          assessment={assessments.topic_analysis}
+          title="本周 vs 上周议题变化原因解释"
+          dataSlot={
+            s.v1_stats && s.v1_stats_prev ? (
+              <TrendDeltaTable
+                current={s.v1_stats.topics || []}
+                previous={s.v1_stats_prev.topics || []}
+                dimensionLabel="15 议题（量变与态度变分离）"
+                showBoard
+              />
+            ) : undefined
+          }
+        />
+        {(s.topic_share_change || []).length > 0 && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <h3>议题占比变化（百分点）</h3>
+            <p className="muted small">按主议题（primary）口径计算占比，变化按绝对值排序；占比变化不等于态度变化。</p>
+            <div className="gni-table-wrap">
+              <table className="gni-table">
+                <thead>
+                  <tr>
+                    <th>议题</th>
+                    <th className="gni-num">上周占比</th>
+                    <th className="gni-num">本周占比</th>
+                    <th className="gni-num">变化（pp）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(s.topic_share_change || []).map((row) => (
+                    <tr key={row.topic}>
+                      <td className="small">{row.topic}</td>
+                      <td className="gni-num muted">{row.share_last_pct}%</td>
+                      <td className="gni-num">{row.share_this_pct}%</td>
+                      <td className="gni-num">
+                        <strong>{row.delta_pp > 0 ? `+${row.delta_pp}` : String(row.delta_pp)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        {matrixTopics.length > 0 && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <h3>国家 × 议题矩阵（本周）</h3>
+            <p className="muted small">{s.country_issue_matrix?.note}</p>
+            <div className="gni-table-wrap">
+              <table className="gni-table">
+                <thead>
+                  <tr>
+                    <th>国家</th>
+                    {matrixTopics.map((t) => (
+                      <th key={t} className="gni-num small">
+                        {t}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrixRows.map(([cid, row]) => (
+                    <tr key={cid}>
+                      <td>
+                        <strong>{cid}</strong>
+                      </td>
+                      {matrixTopics.map((t) => (
+                        <td key={t} className="gni-num">
+                          {row[t] ? row[t] : '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Chapter 6 */}
+      <section className="brief-section">
+        <h2>6 · 情感与对华立场变化（Sentiment & Stance Changes）</h2>
         {data.visualizations?.stance_stacked && (
           <div style={{ marginBottom: '0.75rem' }}>
             <StanceStackedBar data={data.visualizations.stance_stacked} />
@@ -739,17 +833,18 @@ function PeriodBrief({
         )}
         <StanceAnalysisBlock
           assessment={assessments.sentiment_stance_analysis}
-          title={isMonthly ? '长期对华立场演变与单事件冲击辨析' : '周度对华立场比例 vs 绝对数量变化解读'}
+          title="周度对华立场比例 vs 绝对数量变化解读"
           dataSlot={s.v1_stats ? <V1StatsBlock v1={s.v1_stats} /> : undefined}
         />
         <p className="muted small">{s.sentiment_stance?.note}</p>
       </section>
 
+      {/* Chapter 7 */}
       <section className="brief-section">
-        <h2>{isMonthly ? '7 · 战略风险信号与条件性展望（Strategic Signals & Outlook）' : '7 · 新兴风险与下周监测重点（Emerging Signals & Next Week）'}</h2>
+        <h2>7 · 新兴风险与下周监测重点（Emerging Risks & Signals）</h2>
         <OutlookSignalsPanel
-          assessment={assessments.outlook_assessment || assessments.risk_signal_assessment}
-          heading={isMonthly ? '战略风险信号与下月条件性展望' : '持续性异常、跨国扩散信号与下周监测清单'}
+          assessment={assessments.risk_signal_assessment || assessments.outlook_assessment}
+          heading="持续性异常、跨国扩散信号与下周监测清单"
         />
         {!assessments.outlook_assessment && !assessments.risk_signal_assessment && (
           <>
@@ -770,6 +865,569 @@ function PeriodBrief({
         </details>
       </section>
 
+      {/* Chapter 8 */}
+      <section className="brief-section">
+        <h2>8 · 数据覆盖与方法说明（Data Coverage & Methodology）</h2>
+        {conc && conc.total_articles > 0 ? (
+          <>
+            <div className="gni-two-col">
+              <div className="gni-kv-box">
+                <div className="gni-kv-label">来源集中度</div>
+                <div className="small">
+                  Top1 占比 {conc.top1_share_pct}% · Top3 占比 {conc.top3_share_pct}% · 活跃来源 {conc.unique_sources} 个
+                </div>
+              </div>
+              <div className="gni-kv-box">
+                <div className="gni-kv-label">本周新进入国家</div>
+                <div className="small">
+                  {(s.new_countries || []).length > 0 ? (s.new_countries || []).join(', ') : '本周无新进入国家'}
+                </div>
+              </div>
+            </div>
+            <div className="gni-table-wrap" style={{ marginTop: '0.6rem' }}>
+              <table className="gni-table">
+                <thead>
+                  <tr>
+                    <th>来源</th>
+                    <th>所属国家</th>
+                    <th className="gni-num">篇数</th>
+                    <th className="gni-num">占比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {conc.top_sources.map((src) => (
+                    <tr key={`${src.source_name}-${src.country_id ?? ''}`}>
+                      <td>{src.source_name}</td>
+                      <td className="small">{src.country_id || '—'}</td>
+                      <td className="gni-num">{src.article_count}</td>
+                      <td className="gni-num">{src.share_pct}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="muted small">本周无可统计的涉华文章，来源集中度不适用。</p>
+        )}
+        <ul className="event-list" style={{ marginTop: '0.6rem' }}>
+          {(s.quality?.notes || []).map((note, i) => (
+            <li key={i} className="small muted">
+              {note}
+            </li>
+          ))}
+        </ul>
+        <p className="muted small">{data.disclaimer}</p>
+      </section>
+
+      {/* Chapter 9 */}
+      <section className="brief-section">
+        <h2>9 · 研究关联与含义（Research Implications）</h2>
+        {narrativeAnalysis && (narrativeAnalysis.key_findings || []).length > 0 ? (
+          <>
+            <FindingsGrid findings={narrativeAnalysis.key_findings} />
+            {(narrativeAnalysis.limitations || []).length > 0 && (
+              <ul className="event-list" style={{ marginTop: '0.6rem' }}>
+                {(narrativeAnalysis.limitations || []).map((lim, i) => (
+                  <li key={i} className="small muted">
+                    局限：{lim}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : (
+          <p className="muted small">
+            尚未生成叙事研判（narrative_analysis）。生成后此处展示研究关联、传导机制、置信依据与反证限制。
+          </p>
+        )}
+      </section>
+    </article>
+  )
+}
+
+type JudgmentRow = {
+  judgment_id: string
+  issued_period?: string
+  verified_period?: string | null
+  claim: string
+  signal_state?: string | null
+  subject?: string | null
+  expected_direction?: string | null
+  baseline_value?: number | null
+  status: string
+  verdict_note?: string | null
+  error_reason?: string | null
+}
+
+type JudgmentReview = {
+  note?: string
+  verified_in_period?: JudgmentRow[]
+  issued_in_period?: JudgmentRow[]
+  verified_counts?: Record<string, number>
+  pending_count?: number
+}
+
+type MonthlySections = {
+  v1_stats?: V1StatsByScope
+  v1_stats_prev?: V1StatsByScope
+  historical_v1_stats?: Array<Record<string, unknown>>
+  country_profiles?: Array<Record<string, unknown>>
+  narrative_landscape?: {
+    dominant_frames?: Array<{ frame: string; count: number }>
+    emerging_frames?: Array<{ frame: string; this_month: number; last_month: number }>
+    fading_frames?: Array<{ frame: string; this_month: number; last_month: number }>
+    note?: string
+  }
+  summary?: { overview_text?: string; kpis?: Record<string, number | null>; outlook?: string }
+  major_events?: Array<Record<string, unknown>>
+  topic_trends?: Array<Record<string, unknown>>
+  topic_share_change?: Array<{ topic: string; share_this_pct: number; share_last_pct: number; delta_pp: number }>
+  source_concentration?: WeeklySections['source_concentration']
+  new_countries?: string[]
+  sentiment_stance?: { note?: string }
+  signals?: Array<Record<string, unknown>>
+  quality?: { notes?: string[]; months_with_history?: number; missing_months?: string[] }
+  judgment_review?: JudgmentReview
+}
+
+const JUDGMENT_STATUS_LABEL: Record<string, string> = {
+  pending: '待核验',
+  supported: '已支持',
+  revised: '已修正',
+  refuted: '已证伪',
+  unverifiable: '不可核验',
+}
+
+function JudgmentStatusPill({ status }: { status: string }) {
+  const cls = status === 'supported' ? 'ok' : status === 'refuted' ? 'err' : status === 'revised' ? 'warn' : ''
+  return <span className={`gni-task-pill ${cls}`}>{JUDGMENT_STATUS_LABEL[status] || status}</span>
+}
+
+function JudgmentReviewTable({ rows, emptyText }: { rows: JudgmentRow[]; emptyText: string }) {
+  if (rows.length === 0) return <p className="muted small">{emptyText}</p>
+  return (
+    <div className="gni-table-wrap">
+      <table className="gni-table">
+        <thead>
+          <tr>
+            <th>判断</th>
+            <th>信号状态</th>
+            <th>主体</th>
+            <th>核验结果</th>
+            <th>依据与误差原因</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={`${r.issued_period}-${r.judgment_id}`}>
+              <td className="small">
+                {r.claim}
+                <div className="muted small">
+                  issued {r.issued_period || '—'}
+                  {r.verified_period ? ` · verified ${r.verified_period}` : ''}
+                </div>
+              </td>
+              <td className="small">{r.signal_state || '—'}</td>
+              <td className="small">{r.subject || '—'}</td>
+              <td>
+                <JudgmentStatusPill status={r.status} />
+              </td>
+              <td className="small">
+                {r.verdict_note || '—'}
+                {r.error_reason && <div className="muted small">原因：{r.error_reason}</div>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function MonthlyPeriodBrief({
+  data,
+  selectedDate,
+  analyzing,
+  analyzeError,
+  onGenerate,
+  onRetryFailed,
+}: {
+  data: PeriodReport
+  selectedDate: string
+  analyzing: boolean
+  analyzeError: string | null
+  onGenerate: (force: boolean) => void
+  onRetryFailed: (tasks: string[]) => void
+}) {
+  const s = data.sections as MonthlySections
+  const nar = data.narratives || {}
+  const assessments = data.assessments || {}
+  const assessmentsMeta = data.assessments_meta
+  const pkgRefs = (data.report_package as { evidence_refs?: Array<Record<string, unknown>> } | undefined)?.evidence_refs
+  const conc = s.source_concentration
+  const kpis = (s.summary?.kpis || {}) as Record<string, number>
+  const review = s.judgment_review
+  const momGrowth = s.summary?.kpis?.mom_growth_pct
+
+  return (
+    <article className="daily-brief">
+      <header className="brief-hero">
+        <ReportExportBar cadence="monthly" period={data.period} selectedDate={selectedDate} />
+        <h1>每月战略研判 · Monthly Strategic Review</h1>
+        <WindowSpecBadge spec={data.window_spec} />
+        <QualityGateBanner gate={data.quality_gate} />
+        <p className="callout">{data.disclaimer}</p>
+        {!assessments.overall_situation_assessment && <p>{s.summary?.overview_text || nar.executive}</p>}
+      </header>
+
+      <PeriodExecutiveOverview cadence="monthly" v1Global={s.v1_stats?.global} kpis={kpis} />
+
+      {/* Chapter 1 */}
+      <section className="brief-section">
+        <h2>1 · 月度战略总评（Monthly Executive Assessment）</h2>
+        <IntelligenceHeader
+          assessments={assessments}
+          assessmentsMeta={assessmentsMeta}
+          analyzing={analyzing}
+          analyzeError={analyzeError}
+          onGenerate={onGenerate}
+          onRetryFailed={onRetryFailed}
+          title="月度战略总评与核心发现"
+        />
+        <CuratedEvidencePanel refs={pkgRefs as never} />
+      </section>
+
+      {/* Chapter 2 */}
+      <section className="brief-section">
+        <h2>2 · 全球关注格局（Global Attention Landscape）</h2>
+        {data.visualizations?.trend_line && (
+          <div style={{ marginBottom: '0.75rem' }}>
+            <TrendLineChart data={data.visualizations.trend_line} />
+          </div>
+        )}
+        {(s.historical_v1_stats || []).length > 0 && (
+          <div className="gni-table-wrap">
+            <table className="gni-table">
+              <thead>
+                <tr>
+                  <th>月份</th>
+                  <th className="gni-num">唯一文章数</th>
+                  <th className="gni-num">正面 %</th>
+                  <th className="gni-num">中性 %</th>
+                  <th className="gni-num">负面 %</th>
+                  <th className="gni-num">立场覆盖率</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(s.historical_v1_stats || []).map((row, idx) => (
+                  <tr key={String(row.month || idx)}>
+                    <td className="gni-mono">
+                      {String(row.month || '—')}
+                      {row.is_partial ? <span className="muted small"> · 未完整</span> : null}
+                    </td>
+                    <td className="gni-num">
+                      <strong>{String(row.article_count ?? 0)}</strong>
+                    </td>
+                    <td className="gni-num">{row.positive_pct != null ? `${row.positive_pct}%` : '—'}</td>
+                    <td className="gni-num">{row.neutral_pct != null ? `${row.neutral_pct}%` : '—'}</td>
+                    <td className="gni-num">{row.negative_pct != null ? `${row.negative_pct}%` : '—'}</td>
+                    <td className="gni-num">{row.stance_coverage_pct != null ? `${row.stance_coverage_pct}%` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="muted small">
+          所有月度统计均直接基于文章级 V1.0 口径重算（不合并周报）；缺失月份如实标 0，不伪装成趋势。
+          {momGrowth != null ? ` 本月环比 ${momGrowth > 0 ? '+' : ''}${momGrowth}%。` : ' 本月环比不适用（上月无样本）。'}
+        </p>
+        {conc && conc.total_articles > 0 && (
+          <div className="gni-two-col" style={{ marginTop: '0.6rem' }}>
+            <div className="gni-kv-box">
+              <div className="gni-kv-label">来源集中度</div>
+              <div className="small">
+                Top1 占比 {conc.top1_share_pct}% · Top3 占比 {conc.top3_share_pct}% · 活跃来源 {conc.unique_sources} 个
+              </div>
+            </div>
+            <div className="gni-kv-box">
+              <div className="gni-kv-label">本月新进入国家</div>
+              <div className="small">
+                {(s.new_countries || []).length > 0 ? (s.new_countries || []).join(', ') : '本月无新进入国家'}
+              </div>
+            </div>
+          </div>
+        )}
+        {(s.topic_share_change || []).length > 0 && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <h3>议题占比变化（百分点）</h3>
+            <p className="muted small">按主议题（primary）口径计算占比；占比变化不等于态度变化。</p>
+            <div className="gni-table-wrap">
+              <table className="gni-table">
+                <thead>
+                  <tr>
+                    <th>议题</th>
+                    <th className="gni-num">上月占比</th>
+                    <th className="gni-num">本月占比</th>
+                    <th className="gni-num">变化（pp）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(s.topic_share_change || []).slice(0, 12).map((row) => (
+                    <tr key={row.topic}>
+                      <td className="small">{row.topic}</td>
+                      <td className="gni-num muted">{row.share_last_pct}%</td>
+                      <td className="gni-num">{row.share_this_pct}%</td>
+                      <td className="gni-num">
+                        <strong>{row.delta_pp > 0 ? `+${row.delta_pp}` : String(row.delta_pp)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        <div style={{ marginTop: '0.75rem' }}>
+          <TopicTrendAnalysisBlock
+            assessment={assessments.topic_analysis}
+            title="长期议题结构变化与持续性分析"
+            dataSlot={
+              s.v1_stats && s.v1_stats_prev ? (
+                <TrendDeltaTable
+                  current={s.v1_stats.topics || []}
+                  previous={s.v1_stats_prev.topics || []}
+                  dimensionLabel="15 议题（量变与态度变分离）"
+                  showBoard
+                />
+              ) : undefined
+            }
+          />
+        </div>
+        {assessments.change_detection_assessment && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <FindingsGrid findings={assessments.change_detection_assessment.key_findings} />
+          </div>
+        )}
+      </section>
+
+      {/* Chapter 3 */}
+      <section className="brief-section">
+        <h2>3 · 重大事件回顾（Major Event Retrospective）</h2>
+        <EventInterpretationCards assessment={assessments.event_analysis} heading="月度重大事件阶段性回顾" />
+        {(s.major_events || []).length > 0 ? (
+          <div className="gni-table-wrap" style={{ marginTop: '0.6rem' }}>
+            <table className="gni-table">
+              <thead>
+                <tr>
+                  <th>事件</th>
+                  <th className="gni-num">本月篇数</th>
+                  <th className="gni-num">覆盖国家</th>
+                  <th className="gni-num">来源数</th>
+                  <th>事件状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(s.major_events || []).map((ev, idx) => {
+                  const cov = (ev.coverage as { country_count?: number; source_count?: number } | undefined) || {}
+                  return (
+                    <tr key={String(ev.event_id || ev.id || idx)}>
+                      <td>
+                        {ev.href ? <Link to={String(ev.href)}>{String(ev.title || '—')}</Link> : String(ev.title || '—')}
+                      </td>
+                      <td className="gni-num">
+                        <strong>{String(ev.this_month_articles ?? 0)}</strong>
+                      </td>
+                      <td className="gni-num">{String(cov.country_count ?? '—')}</td>
+                      <td className="gni-num">{String(cov.source_count ?? '—')}</td>
+                      <td className="small muted">{String(ev.status || '—')}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="muted small">窗口内无事件卡。</p>
+        )}
+      </section>
+
+      {/* Chapter 4 */}
+      <section className="brief-section">
+        <h2>4 · 国别媒体画像（Country-Level Analysis）</h2>
+        <CrossCountryAnalysisBlock
+          assessment={assessments.country_comparison}
+          title="国别监测媒体画像（非政府立场）"
+          dataSlot={
+            (s.country_profiles || []).length > 0 ? (
+              <div className="gni-table-wrap">
+                <table className="gni-table">
+                  <thead>
+                    <tr>
+                      <th>国家</th>
+                      <th className="gni-num">本月篇数</th>
+                      <th className="gni-num">环比 Δ</th>
+                      <th className="gni-num">负面率</th>
+                      <th className="gni-num">覆盖率</th>
+                      <th>样本状态</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(s.country_profiles || []).map((cp) => (
+                      <tr key={String(cp.country_id)}>
+                        <td>
+                          <Link to={`/countries?c=${encodeURIComponent(String(cp.country_id))}`}>
+                            <strong>{String(cp.country_id)}</strong>
+                          </Link>
+                        </td>
+                        <td className="gni-num">{String(cp.article_count ?? 0)}</td>
+                        <td className="gni-num">{String(cp.delta ?? 0)}</td>
+                        <td className="gni-num">{fmtPct(cp.negative_rate as number | null)}</td>
+                        <td className="gni-num">{fmtPct(cp.stance_coverage_rate as number | null)}</td>
+                        <td className="small muted">{cp.sample_sufficient ? '可用' : '样本不足'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : undefined
+          }
+        />
+      </section>
+
+      {/* Chapter 5 */}
+      <section className="brief-section">
+        <h2>5 · 叙事格局（Narrative Landscape）</h2>
+        {assessments.narrative_analysis && (assessments.narrative_analysis.key_findings || []).length > 0 && (
+          <FindingsGrid findings={assessments.narrative_analysis.key_findings} />
+        )}
+        {s.narrative_landscape && (
+          <div className="gni-two-col" style={{ marginTop: '0.6rem' }}>
+            <div className="gni-kv-box">
+              <div className="gni-kv-label">主导叙事框架（Dominant）</div>
+              <div className="small">
+                {(s.narrative_landscape.dominant_frames || [])
+                  .slice(0, 6)
+                  .map((f) => `${f.frame} (${f.count})`)
+                  .join(' · ') || '—'}
+              </div>
+            </div>
+            <div className="gni-kv-box">
+              <div className="gni-kv-label">新兴 / 减弱框架（Emerging vs Fading）</div>
+              <div className="small">
+                升温：
+                {(s.narrative_landscape.emerging_frames || [])
+                  .slice(0, 4)
+                  .map((f) => `${f.frame} (${f.last_month}→${f.this_month})`)
+                  .join(' · ') || '—'}
+              </div>
+              <div className="muted small">
+                减弱：
+                {(s.narrative_landscape.fading_frames || [])
+                  .slice(0, 4)
+                  .map((f) => `${f.frame} (${f.last_month}→${f.this_month})`)
+                  .join(' · ') || '—'}
+              </div>
+            </div>
+          </div>
+        )}
+        <p className="muted small">{s.narrative_landscape?.note}</p>
+      </section>
+
+      {/* Chapter 6 */}
+      <section className="brief-section">
+        <h2>6 · 长期对华立场趋势（Sentiment & Stance Long-term Trends）</h2>
+        {data.visualizations?.stance_stacked && (
+          <div style={{ marginBottom: '0.75rem' }}>
+            <StanceStackedBar data={data.visualizations.stance_stacked} />
+          </div>
+        )}
+        <StanceAnalysisBlock
+          assessment={assessments.sentiment_stance_analysis}
+          title="长期对华立场演变与单事件冲击辨析"
+          dataSlot={s.v1_stats ? <V1StatsBlock v1={s.v1_stats} /> : undefined}
+        />
+        <p className="muted small">{s.sentiment_stance?.note}</p>
+      </section>
+
+      {/* Chapter 7 */}
+      <section className="brief-section">
+        <h2>7 · 战略风险信号（Emerging Risks & Strategic Signals）</h2>
+        <OutlookSignalsPanel
+          assessment={assessments.risk_signal_assessment}
+          heading="战略风险信号：持续性关注、叙事强化、跨国扩散与议题迁移"
+        />
+        <details style={{ marginTop: '0.5rem' }}>
+          <summary className="muted small">查看规则引擎原始信号（{(s.signals || []).length}）</summary>
+          <ul className="event-list">
+            {(s.signals || []).slice(0, 8).map((sig) => (
+              <li key={String(sig.id)}>
+                <strong>{String(sig.title)}</strong>
+                <div className="muted small">{String(sig.summary || '')}</div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </section>
+
+      {/* Chapter 8 */}
+      <section className="brief-section">
+        <h2>8 · 展望（Outlook）</h2>
+        <OutlookSignalsPanel
+          assessment={assessments.outlook_assessment}
+          heading="下月条件性展望：观察对象、触发条件、失效条件与不确定性（非预测必然）"
+        />
+        {!assessments.outlook_assessment && (
+          <>
+            <p>{nar.outlook || '尚未生成条件性展望。'}</p>
+            {s.summary?.outlook && <p className="callout">{s.summary.outlook}</p>}
+          </>
+        )}
+        <h3 style={{ marginTop: '1rem' }}>上期判断回顾（历史判断验证）</h3>
+        <p className="muted small">
+          {review?.note ||
+            '上期判断的核验仅使用文章级确定性计数，LLM 不参与裁决。'}
+        </p>
+        {review && (
+          <p className="small">
+            本期核验结果：
+            {Object.entries(review.verified_counts || {})
+              .map(([k, v]) => `${JUDGMENT_STATUS_LABEL[k] || k} ${v}`)
+              .join(' · ')}
+            {typeof review.pending_count === 'number' ? ` · 本期待核验 ${review.pending_count}` : ''}
+          </p>
+        )}
+        <JudgmentReviewTable
+          rows={review?.verified_in_period || []}
+          emptyText="本期没有需要核验的上期判断（上期无可记录判断，或尚未运行分析）。"
+        />
+        {(review?.issued_in_period || []).length > 0 && (
+          <details style={{ marginTop: '0.5rem' }}>
+            <summary className="muted small">本期发布的可核验判断（{(review?.issued_in_period || []).length}），下期将据此核验</summary>
+            <JudgmentReviewTable rows={review?.issued_in_period || []} emptyText="" />
+          </details>
+        )}
+      </section>
+
+      {/* Chapter 9 */}
+      <section className="brief-section">
+        <h2>9 · 数据覆盖与方法说明（Data Coverage & Methodology）</h2>
+        <p className="small">
+          历史窗口有数据的月份：{s.quality?.months_with_history ?? '—'}
+          {(s.quality?.missing_months || []).length > 0
+            ? `；缺失月份：${(s.quality?.missing_months || []).join(', ')}（缺失月份不伪装成趋势）`
+            : ''}
+        </p>
+        <ul className="event-list" style={{ marginTop: '0.6rem' }}>
+          {(s.quality?.notes || []).map((note, i) => (
+            <li key={i} className="small muted">
+              {note}
+            </li>
+          ))}
+        </ul>
+        <p className="muted small">{data.disclaimer}</p>
+      </section>
     </article>
   )
 }

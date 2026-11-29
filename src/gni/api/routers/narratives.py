@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select
 
+from gni.analysis.stance_util import extract_v1_china_stance, extract_v1_topics
 from gni.api.routers.common import (
     as_utc,
     extract_article_narratives,
@@ -14,7 +15,6 @@ from gni.api.routers.common import (
     project_article_summary,
     resolve_window,
 )
-from gni.analysis.stance_util import extract_v1_china_stance, extract_v1_topics
 from gni.events.narratives import ArticleNarrativeInput, cluster_narratives
 from gni.infrastructure.db import session_scope
 from gni.infrastructure.models import (
@@ -132,67 +132,57 @@ def _collect_narratives(
             ana = analyses.get(a.id)
             structured = (ana.structured_result if ana else None) or {}
             src = sources.get(a.source_id)
-            stance = extract_v1_china_stance(structured, schema_version=ana.schema_version if ana else None)
             for n in extract_article_narratives(structured):
                 n_inputs.append(
                     ArticleNarrativeInput(
                         article_id=a.id,
                         claim=n.get("claim") or n.get("label") or "",
-                        frame=n.get("frame"),
-                        stance_label=stance,
+                        frame=n.get("frame") or "",
+                        attribution=str(n.get("attribution") or "mention"),
+                        tone=str(n.get("tone") or "unclear"),
                         country_id=src.country_id if src else None,
                         published_at=as_utc(a.published_at),
                     )
                 )
         clustered = cluster_narratives(n_inputs)
         for cl in clustered:
-            a_ids = list(cl.article_ids)
+            a_ids = list(dict.fromkeys(cl.related_articles))
             topics_set: set[str] = set()
             for aid in a_ids:
                 ana = analyses.get(aid)
                 if ana:
                     for t in extract_v1_topics(ana.structured_result or {}, schema_version=ana.schema_version):
                         topics_set.add(t)
+            def _span_row(article_id: str | None, quote: str | None) -> dict[str, Any]:
+                art = article_map.get(article_id) if article_id else None
+                return {
+                    "article_id": article_id,
+                    "title": art.title if art else None,
+                    "quote": quote,
+                    "source_country": sources[art.source_id].country_id
+                    if (art and art.source_id in sources)
+                    else None,
+                    "published_at": art.published_at.isoformat() if (art and art.published_at) else None,
+                }
+
             items.append(
                 {
-                    "narrative_id": cl.narrative_id,
-                    "name": cl.label,
-                    "core_claim": cl.core_claim,
-                    "main_frame": cl.frame,
-                    "trend_status": cl.status or ("dominant" if cl.article_count >= 5 else "emerging"),
+                    "narrative_id": cl.narrative_cluster_id,
+                    "name": (cl.canonical_claim or cl.canonical_frame or "")[:80],
+                    "core_claim": cl.canonical_claim,
+                    "main_frame": cl.canonical_frame,
+                    "trend_status": cl.trend_status or ("dominant" if len(a_ids) >= 5 else "emerging"),
                     "related_topics": sorted(topics_set),
-                    "related_countries": list(cl.countries),
-                    "article_count": cl.article_count,
+                    "related_countries": list(cl.related_countries),
+                    "article_count": len(a_ids),
                     "article_ids": a_ids,
-                    "first_seen": cl.first_seen.isoformat() if cl.first_seen else None,
-                    "last_seen": cl.last_seen.isoformat() if cl.last_seen else None,
+                    "first_seen": cl.first_observed_at.isoformat() if cl.first_observed_at else None,
+                    "last_seen": cl.last_observed_at.isoformat() if cl.last_observed_at else None,
                     "supporting_evidence": [
-                        {
-                            "article_id": aid,
-                            "title": article_map[aid].title if aid in article_map else None,
-                            "quote": cl.core_claim,
-                            "source_country": sources[article_map[aid].source_id].country_id
-                            if (aid in article_map and article_map[aid].source_id in sources)
-                            else None,
-                            "published_at": article_map[aid].published_at.isoformat()
-                            if (aid in article_map and article_map[aid].published_at)
-                            else None,
-                        }
-                        for aid in cl.supporting_article_ids[:8]
+                        _span_row(ev.article_id, ev.text_span) for ev in cl.supporting_evidence[:8] if ev.article_id
                     ],
                     "counter_evidence": [
-                        {
-                            "article_id": aid,
-                            "title": article_map[aid].title if aid in article_map else None,
-                            "quote": None,
-                            "source_country": sources[article_map[aid].source_id].country_id
-                            if (aid in article_map and article_map[aid].source_id in sources)
-                            else None,
-                            "published_at": article_map[aid].published_at.isoformat()
-                            if (aid in article_map and article_map[aid].published_at)
-                            else None,
-                        }
-                        for aid in cl.counter_article_ids[:5]
+                        _span_row(ev.article_id, ev.text_span) for ev in cl.counter_evidence[:5] if ev.article_id
                     ],
                     "source": "deterministic_cluster",
                 }

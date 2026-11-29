@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gni.alerts.service import build_alerts_payload
-from gni.analysis.stance_util import extract_v1_china_stance, primary_stance_label
+from gni.analysis.stance_util import extract_v1_china_stance, extract_v1_topics, primary_stance_label
 from gni.core.config import get_settings
 from gni.events.service import list_events
 from gni.infrastructure.models import Article, Event, EventArticle, ReportSnapshot, Source
@@ -23,7 +23,7 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
-from gni.reports.validate import validate_weekly_report
+from gni.reports.validate import EVENT_ANALYSIS_STAGES, validate_weekly_report
 from gni.reports.window import resolve_display_event_time
 
 SCHEMA_VERSION = "weekly_report_schema_v1"
@@ -88,6 +88,88 @@ def _source_bucket(src: Source | None) -> str:
 
 def _fmt_pct(rate: float | None) -> float | None:
     return round(float(rate) * 100.0, 1) if isinstance(rate, (int, float)) else None
+
+
+_PEAK_MIN_ARTICLES = 5
+_PEAK_MULTIPLIER = 2.0
+
+
+def _topic_share_change(topic_this: Counter[str], topic_last: Counter[str]) -> list[dict[str, Any]]:
+    """Per-topic share (primary-topic basis) this period vs previous, with pp delta, sorted by |delta|."""
+    total_this = sum(topic_this.values())
+    total_last = sum(topic_last.values())
+    rows: list[dict[str, Any]] = []
+    for t in set(topic_this) | set(topic_last):
+        s_this = topic_this.get(t, 0) / total_this * 100.0 if total_this else 0.0
+        s_last = topic_last.get(t, 0) / total_last * 100.0 if total_last else 0.0
+        rows.append(
+            {
+                "topic": t,
+                "share_this_pct": round(s_this, 1),
+                "share_last_pct": round(s_last, 1),
+                "delta_pp": round(s_this - s_last, 1),
+            }
+        )
+    rows.sort(key=lambda x: -abs(float(x["delta_pp"])))
+    return rows
+
+
+def _source_concentration_block(
+    articles: list[Article],
+    sources: dict[str, Source],
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """Top-source share of article volume (article-level, published_at window already applied by caller)."""
+    source_counter: Counter[str] = Counter(a.source_id for a in articles)
+    total = len(articles)
+    top_sources: list[dict[str, Any]] = []
+    for sid, n in source_counter.most_common(top_n):
+        src = sources.get(sid)
+        top_sources.append(
+            {
+                "source_id": sid,
+                "source_name": src.name if src else sid,
+                "country_id": src.country_id if src else None,
+                "article_count": n,
+                "share_pct": round(n / total * 100.0, 1) if total else 0.0,
+            }
+        )
+    return {
+        "total_articles": total,
+        "unique_sources": len(source_counter),
+        "top1_share_pct": top_sources[0]["share_pct"] if top_sources else 0.0,
+        "top3_share_pct": round(sum(s["share_pct"] for s in top_sources[:3]), 1),
+        "top_sources": top_sources,
+    }
+
+
+def _classify_event_stage(
+    *,
+    this_week: int,
+    prev_week: int,
+    first_seen_this_week: bool,
+    new_countries: int,
+) -> str:
+    """Deterministic 7-stage classification of an event's weekly coverage trajectory.
+
+    Rules are applied in order; anything not matched falls back to ``Unknown``.
+    Counts are article-level (published_at window), never LLM-derived.
+    """
+    if this_week == 0 and prev_week == 0:
+        return "Dormant"
+    if this_week == 0:
+        return "Declining"
+    if first_seen_this_week:
+        return "Emerging"
+    if new_countries > 0 and this_week >= prev_week:
+        return "Spreading"
+    if this_week >= _PEAK_MIN_ARTICLES and this_week >= _PEAK_MULTIPLIER * max(prev_week, 1):
+        return "Peak"
+    if this_week < prev_week:
+        return "Declining"
+    if this_week >= 2 and prev_week >= 2:
+        return "Sustained"
+    return "Unknown"
 
 
 def build_weekly_report(
@@ -180,6 +262,29 @@ def build_weekly_report(
             {"topic": t, "this_week": cur, "last_week": prev, "delta": cur - prev, "status": status}
         )
 
+    # --- Deterministic weekly extensions (article-level; V1.0 functions untouched) ---
+    topic_share_change = _topic_share_change(topic_this, topic_last)
+    source_concentration = _source_concentration_block(this_week, sources)
+
+    last_countries: set[str] = set()
+    for a in last_week:
+        src = sources.get(a.source_id)
+        last_countries.add(src.country_id if src else "??")
+    new_countries = sorted(set(by_country) - last_countries)
+
+    matrix: dict[str, Counter[str]] = defaultdict(Counter)
+    for a in this_week:
+        src = sources.get(a.source_id)
+        cid = src.country_id if src else "??"
+        structured = (analyses[a.id].structured_result if a.id in analyses else None) or {}
+        sver = analyses[a.id].schema_version if a.id in analyses else None
+        for tid in extract_v1_topics(structured, schema_version=sver):
+            matrix[cid][tid] += 1
+    country_issue_matrix = {
+        "note": "多标签重叠口径：同一篇文章可计入多个议题，行和不等于该国文章数。",
+        "by_country": {c: dict(cnt.most_common(8)) for c, cnt in matrix.items()},
+    }
+
     events = list_events(
         session,
         limit=80,
@@ -247,6 +352,20 @@ def build_weekly_report(
                 }
             )
 
+        prev_countries = {
+            sources[a.source_id].country_id
+            for a in prev_w_arts
+            if a.source_id in sources and sources[a.source_id].country_id
+        }
+        new_country_count = len(countries_set - prev_countries) if this_w_arts else 0
+        first_seen_this_week = edt is not None and _in_window(edt, win_start, win_end)
+        analysis_stage = _classify_event_stage(
+            this_week=len(this_w_arts),
+            prev_week=len(prev_w_arts),
+            first_seen_this_week=first_seen_this_week,
+            new_countries=new_country_count,
+        )
+
         display_event_time, event_time_basis = resolve_display_event_time(
             ev_obj.event_time if ev_obj and ev_obj.event_time else None,
             [a.published_at for a in ev_articles],
@@ -257,6 +376,8 @@ def build_weekly_report(
                 "event_id": eid,
                 "title": e.get("title"),
                 "status": e.get("status"),
+                "analysis_stage": analysis_stage,
+                "new_country_count": new_country_count,
                 "importance_score": e.get("importance_score"),
                 "article_count": len(ev_articles) or e.get("article_count") or 0,
                 "this_week_articles": len(this_w_arts),
@@ -295,6 +416,8 @@ def build_weekly_report(
             "first_seen_at": m.get("first_seen_at"),
             "this_week_articles": m.get("this_week_articles", 0),
             "prev_week_articles": m.get("prev_week_articles", 0),
+            "analysis_stage": m.get("analysis_stage", "Unknown"),
+            "new_country_count": m.get("new_country_count", 0),
             "countries": (m.get("coverage") or {}).get("countries") or [],
             "country_first_reported_at": m.get("country_first_reported_at") or {},
             "event_change_note": "事件本体变化需结合时间线与 LLM 事件演化分析；此处列确定性报道增量与国别跟进时间。",
@@ -410,6 +533,11 @@ def build_weekly_report(
             "event_evolution": evolution,
             "cross_country_narrative": cross,
             "topic_trends": topic_trends[:15],
+            "topic_share_change": topic_share_change[:15],
+            "source_concentration": source_concentration,
+            "new_countries": new_countries,
+            "country_issue_matrix": country_issue_matrix,
+            "event_stage_legend": list(EVENT_ANALYSIS_STAGES),
             "sentiment_stance": {
                 "by_country_sentiment": {c: dict(cnt) for c, cnt in sent_by_country.items()},
                 "by_country_stance": {c: dict(cnt) for c, cnt in stance_by_country.items()},

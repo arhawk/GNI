@@ -172,8 +172,8 @@ def api_event_split(event_id: str, body: EventSplitRequest) -> dict[str, Any]:
         try:
             return split_event(
                 session,
-                event_id=event_id,
-                article_ids=body.article_ids,
+                source_event_id=event_id,
+                article_ids_to_split=body.article_ids,
                 new_title=body.new_title,
             )
         except ValueError as e:
