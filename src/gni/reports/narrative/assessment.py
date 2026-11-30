@@ -18,6 +18,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from gni.analysis.budget import llm_allowed, snapshot_budget
@@ -72,19 +73,21 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="overall_situation_assessment",
             title_zh="全局涉华态势综合研判",
-            prompt_version="assess_overall_v2.2",
+            prompt_version="assess_overall_v2.3",
             required_metrics=("GLOBAL", "COUNTRY", "BOARD", "TOPIC"),
             required_evidence_kinds=("metrics", "events", "representative_evidence", "counter_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务1：Overall Situation Assessment】写作对象是金融与政策研究人员，请使用自然、克制的中文研报语言。\n"
+            + "\n\n【任务1：Overall Situation Assessment】写作对象是金融与政策研究人员，请使用自然、克制的中文研报语言，并严格遵循文末【周期定位】的视角。\n"
             "硬性写作规范：\n"
             "1) 严禁在 summary、title、conclusion、observation、context、interpretation 正文中出现任何系统内部标识或机器字段（例如 metric:COUNTRY:IN、event 1e75acb9、article_count=、stance_coverage=、pct_change=、UUID 等），统计数字请用自然中文表达，引用证据只放在 evidence_refs 数组里。\n"
             "2) 严禁把“无显著变化”“样本不足不宜判定”“负面占比小幅上升但不构成立场转向”等阴性或免责声明作为 Key Finding，这类数据局限统一写进 uncertainties。\n"
-            "3) 本任务 findings 是“跨事件的宏观态势判断”，与“重点事件研判”分工：单一事件的细节（某次选举结果、某项公投票数、某次官方回应）由 event_analysis 负责，严禁在 findings 中以单一事件为唯一主题；每条 finding 须是 3–5 条彼此独立的跨事件判断（政策方向、议题迁移、市场/地缘信号），同一事件最多被一条 finding 引用，且不得多条 finding 围绕同一事件展开。",
+            "3) 与“重点事件研判”分工：单一事件的逐条细节由 event_analysis 负责；本任务提炼 3–4 条彼此独立的核心发现（findings），同一事件最多被一条 finding 引用，严禁多条 finding 围绕同一事件反复展开。",
             task_instructions=(
-                "基于 EVIDENCE_PACKAGE 为金融与政策研究人员撰写当期涉华态势研判（3–5 条彼此独立的跨事件 findings，按 importance 排序）：\n"
-                "每条 finding 给出一个跨事件/跨议题的判断：说明它指向的宏观、政策或市场含义，并引用支撑它的具体事件作为证据（单一事件细节不展开，留给重点事件研判）；"
-                "不要把报道量统计播报或样本量免责声明写成 finding（样本局限统一放 uncertainties）。\n"
+                "基于 EVIDENCE_PACKAGE，严格按【周期定位】为金融与政策研究人员撰写 3–4 条彼此独立的核心发现（findings，按 importance 排序）：\n"
+                "- 日报聚焦当日增量动态、突发放量与高风险异动信号（勿在单日样本上硬拔长期趋势）；\n"
+                "- 周报聚焦本周主导舆论的 2–3 条核心主线演化与跨国媒体分歧；\n"
+                "- 月报聚焦月度结构性偏移（区分噪音与持续趋势）及宏观/产业/地缘长期含义。\n"
+                "不要把纯统计播报或样本量免责声明写成 finding（样本局限统一放 uncertainties）。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
@@ -93,18 +96,18 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="change_detection_assessment",
             title_zh="周期变化与异常检测研判",
-            prompt_version="assess_change_v2.2",
+            prompt_version="assess_change_v2.3",
             required_metrics=("GLOBAL", "COUNTRY", "TOPIC"),
             required_evidence_kinds=("metrics", "historical_comparison", "representative_evidence"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务2：Change Detection】面向金融与政策研究人员解释当期最值得关注的新增变化，用自然中文研报语言表达。\n"
+            + "\n\n【任务2：Change Detection】面向金融与政策研究人员提炼当期最值得关注的主线变化与重心偏移，用自然中文研报语言表达。\n"
             "硬性写作规范：\n"
             "1) 严禁在正文中出现 metric:...、event UUID、article_count=、prev=、delta=、stance_coverage= 等机器格式字段，证据与指标引用只放在 evidence_refs。\n"
-            "2) 只提炼由真实新闻事件或议题迁移驱动的实质变化；纯属小样本波动、无实质变化或信源噪声的内容不要写成 finding，统一归入 uncertainties。\n"
-            "3) 每次变化必须说明背后的具体新闻事件，不能只报数字涨跌。",
+            "2) 只提炼由真实新闻事件、主线演化或跨国分歧驱动的实质变化；纯属小样本波动、无实质变化或信源噪声的内容不要写成 finding，统一归入 uncertainties。\n"
+            "3) 每次变化必须讲清背后的新闻主线、跨国切入差异与研究含义，严禁写成机械的数字涨跌播报。",
             task_instructions=(
-                "基于 EVIDENCE_PACKAGE 中的历史基线对比与变化信号，提炼 2–4 条由具体新闻事件驱动的实质变化（findings）：\n"
-                "用自然中文说明变化背后的具体事件、主要国家与议题来源；小样本不确定性统一归入 uncertainties。\n"
+                "基于 EVIDENCE_PACKAGE 中的历史基线对比与变化信号，提炼 2–4 条实质变化与主线偏移（findings）：\n"
+                "讲清相比上一周期舆论重心往哪偏移、哪些国家媒体视角出现分化、背后的具体驱动事件是什么；小样本不确定性统一归入 uncertainties。\n"
                 "额外字段：important_changes (list[str]), main_drivers (list[str])。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
@@ -138,16 +141,18 @@ def _build_assessment_registry() -> dict[str, AssessmentTaskSpec]:
         AssessmentTaskSpec(
             task_type="topic_analysis",
             title_zh="议题格局与持续性研判",
-            prompt_version="assess_topic_v2.1",
+            prompt_version="assess_topic_v2.2",
             required_metrics=("BOARD", "TOPIC"),
             required_evidence_kinds=("metrics", "representative_evidence", "events"),
             system_prompt=_COMMON_HARD_RULES
-            + "\n\n【任务4：Topic Analysis】严格沿用 4 大板块 × 15 议题体系，分析关注度、变化趋势、持续性与核心驱动，注意多议题重叠统计口径。",
+            + "\n\n【任务4：Topic Analysis】严格沿用 4 大板块 × 15 议题体系，分析核心议题的关注度、变化趋势、持续性与驱动事件，注意多议题重叠统计口径。输出必须精炼，防止冗长。",
             task_instructions=(
-                "分析当日/当期活跃议题的关注度分布、趋势变化、跨板块交叉情况及主要驱动事件。\n"
+                "聚焦当期最活跃或变化最显著的议题（topic_trends 最多输出 5 个核心议题，禁止把 15 个议题全部展开），"
+                "findings 仅保留 2–3 条高信息量议题格局判断；每个文本字段保持精炼（单句，不超过 80 字），每项 evidence_refs 最多 2 条。\n"
                 "额外字段：topic_trends (list of {topic_id, topic_label, attention_change, stance_change, topic_structure_change, drivers, persistence, evidence_refs, confidence, limitations})。\n"
                 + _UNIFIED_OUTPUT_HINT
             ),
+            max_tokens=8192,
         ),
         AssessmentTaskSpec(
             task_type="country_comparison",
@@ -288,9 +293,9 @@ def _overall_confidence(output: NarrativeTaskOutput, coverage: dict[str, Any]) -
 
 
 _REPORT_CONTEXT_PREFIX: dict[str, str] = {
-    "daily": "【周期定位：每日情报 Daily】聚焦当日监测事实、即时异动与次日观察，简洁克制。",
-    "weekly": "【周期定位：每周分析 Weekly】聚焦本周相对上周的变化归因、事件演化、议题/立场变化与跨国比较，绝不拼接日报。",
-    "monthly": "【周期定位：每月研判 Monthly】聚焦长期格局、结构性变化、国别媒体画像、叙事演变与中期条件性展望，严禁将短期冲击写成长期趋势。",
+    "daily": "【周期定位：每日情报 Daily】聚焦当日增量动态、突发放量与高风险异动信号，以及次日观察要点；简洁克制，严禁在单日薄样本上强行拔高为长期结构性趋势。",
+    "weekly": "【周期定位：每周分析 Weekly】聚焦本周主导涉华舆论的 2–3 条核心主线演化、跨国媒体切入分歧以及相比上周的重心偏移；绝不写成机械的数字涨跌播报，也不简单拼接日报。",
+    "monthly": "【周期定位：每月研判 Monthly】聚焦月度结构性偏移与长期判断，区分短期事件噪音与持续性趋势，提炼议题格局、国别媒体画像、叙事演变及对宏观/产业/地缘研究的长期含义。",
 }
 
 
@@ -591,8 +596,24 @@ def _persist_assessment_task(
         )
     )
     now = datetime.now(timezone.utc)
+
+    def _apply_fields(row: ReportNarrativeTask) -> None:
+        row.evidence_hash = evidence_hash
+        row.model_version = str(result.metadata.get("model_version") or "")
+        row.status = result.status
+        row.raw_output = raw_output
+        row.validated_output = result.model_dump(mode="json")
+        row.validation_result = result.validation_result
+        row.prompt_tokens = prompt_tokens
+        row.completion_tokens = completion_tokens
+        row.total_tokens = total_tokens
+        row.latency_ms = latency_ms
+        row.estimated_cost_usd = cost_usd
+        row.error_message = error_message
+        row.updated_at = now
+
     if existing is None:
-        existing = ReportNarrativeTask(
+        candidate = ReportNarrativeTask(
             id=str(uuid4()),
             report_type=report_type,
             period=period,
@@ -600,20 +621,25 @@ def _persist_assessment_task(
             prompt_version=pv,
             created_at=now,
         )
-        session.add(existing)
-    existing.evidence_hash = evidence_hash
-    existing.model_version = str(result.metadata.get("model_version") or "")
-    existing.status = result.status
-    existing.raw_output = raw_output
-    existing.validated_output = result.model_dump(mode="json")
-    existing.validation_result = result.validation_result
-    existing.prompt_tokens = prompt_tokens
-    existing.completion_tokens = completion_tokens
-    existing.total_tokens = total_tokens
-    existing.latency_ms = latency_ms
-    existing.estimated_cost_usd = cost_usd
-    existing.error_message = error_message
-    existing.updated_at = now
+        _apply_fields(candidate)
+        try:
+            with session.begin_nested():
+                session.add(candidate)
+                session.flush()
+            return candidate
+        except IntegrityError:
+            existing = session.scalar(
+                select(ReportNarrativeTask).where(
+                    ReportNarrativeTask.report_type == report_type,
+                    ReportNarrativeTask.period == period,
+                    ReportNarrativeTask.task_type == spec.task_type,
+                    ReportNarrativeTask.prompt_version == pv,
+                )
+            )
+            if existing is None:
+                raise
+
+    _apply_fields(existing)
     session.flush()
     return existing
 

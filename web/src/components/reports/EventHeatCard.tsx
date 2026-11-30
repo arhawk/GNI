@@ -4,6 +4,7 @@ import type { EventAiInterpretation } from './reportAdapter'
 export type EventHeatItem = {
   event_id: string
   title: string
+  title_zh?: string | null
   total_articles: number
   importance_score?: number
   surging?: boolean
@@ -24,7 +25,7 @@ function fmtShortDate(iso: string): string {
 export function EventHeatCard({
   data,
   eventAiMap,
-  title = 'TOP EVENTS · 事件热度追踪',
+  title = '重点事件 · 事件热度追踪',
 }: {
   data?: EventHeatData | null
   eventAiMap?: Record<string, EventAiInterpretation>
@@ -77,7 +78,7 @@ export function EventHeatCard({
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         {items.map((item, idx) => {
-          const displayTitle = eventAiMap?.[item.event_id]?.title || item.title
+          const displayTitle = eventAiMap?.[item.event_id]?.title || item.title_zh || item.title
           const counts = item.daily_counts || []
           const rowMax = Math.max(1, ...counts, Math.ceil(globalMax * 0.4))
           return (
@@ -134,7 +135,7 @@ export function EventHeatCard({
                         borderRadius: '4px',
                       }}
                     >
-                      SURGING
+                      升温
                     </span>
                   )}
                   <span

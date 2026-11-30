@@ -37,6 +37,7 @@ export function WeeklyReportContent({
   const sections = (data.sections || {}) as Record<string, unknown>
   const assessments = useMemo(() => data.assessments || {}, [data.assessments])
   const v1 = (sections.v1_stats || {}) as V1StatsByScope
+  const v1Prev = (sections.v1_stats_prev || {}) as V1StatsByScope
   const g = v1.global
   const returnPath = `/research?tab=weekly`
 
@@ -135,6 +136,11 @@ export function WeeklyReportContent({
         countries={v1.countries || []}
         boards={v1.boards || []}
         topics={v1.topics || []}
+        prev={{
+          countries: v1Prev.countries,
+          boards: v1Prev.boards,
+          topics: v1Prev.topics,
+        }}
       />
 
       {/* 3. Weekly Changes */}
@@ -171,7 +177,7 @@ export function WeeklyReportContent({
         <EventHeatCard
           data={(sections as { event_heat?: EventHeatData }).event_heat}
           eventAiMap={eventAiMap}
-          title="TOP EVENTS · 近 7 日事件热度"
+          title="重点事件 · 近 7 日事件热度"
         />
 
         {eventEvolution.length > 0 && (

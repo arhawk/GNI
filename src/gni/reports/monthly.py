@@ -28,7 +28,12 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
-from gni.reports.event_heat import SHANGHAI, build_event_heat
+from gni.reports.event_heat import (
+    SHANGHAI,
+    build_event_heat,
+    load_cached_event_titles_zh,
+    translate_event_heat_titles,
+)
 from gni.reports.validate import validate_monthly_report
 from gni.reports.window import resolve_display_event_time
 from gni.reports.weekly import (
@@ -554,6 +559,13 @@ def build_monthly_report(
         )
     payload["assessments"] = orch_res.serialized_assessments()
     payload["assessments_meta"] = orch_res.assessments_meta
+    translate_event_heat_titles(
+        payload["sections"].get("event_heat"),
+        assessments=payload["assessments"],
+        cached_titles=load_cached_event_titles_zh(session, "monthly", period),
+        llm_client=llm_client,
+        allow_llm=analyze,
+    )
 
     if (payload["assessments_meta"].get("meta") or {}).get("completed_tasks", 0) > 0:
         payload["generator"] = "rule_monthly_v1+canonical_orchestrator"

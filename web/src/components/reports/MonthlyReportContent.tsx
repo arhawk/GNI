@@ -37,6 +37,7 @@ export function MonthlyReportContent({
   const sections = (data.sections || {}) as Record<string, unknown>
   const assessments = useMemo(() => data.assessments || {}, [data.assessments])
   const v1 = (sections.v1_stats || {}) as V1StatsByScope
+  const v1Prev = (sections.v1_stats_prev || {}) as V1StatsByScope
   const g = v1.global
   const returnPath = `/research?tab=monthly`
 
@@ -128,6 +129,11 @@ export function MonthlyReportContent({
         countries={v1.countries || []}
         boards={v1.boards || []}
         topics={v1.topics || []}
+        prev={{
+          countries: v1Prev.countries,
+          boards: v1Prev.boards,
+          topics: v1Prev.topics,
+        }}
       />
 
       {/* 3. Judgment Review */}
@@ -235,7 +241,7 @@ export function MonthlyReportContent({
         <EventHeatCard
           data={(sections as { event_heat?: EventHeatData }).event_heat}
           eventAiMap={eventAiMap}
-          title="TOP EVENTS · 近 30 日事件热度"
+          title="重点事件 · 近 30 日事件热度"
         />
         {majorEvents.length > 0 ? (
           <div className="v2-event-list">
