@@ -284,9 +284,9 @@ export function adaptDailyMetrics(data: DailyReport): MetricItemVM[] {
     g != null ? (g.positive_count || 0) + (g.neutral_count || 0) + (g.negative_count || 0) : 0
   const unclassified = g?.unclassified_count ?? 0
   const reportingSources = kpis?.reporting_sources ?? kpis?.sources_cited ?? 0
-  const activeSources = data.connected?.active_sources ?? data.sections.overview_stats?.crawl_summary?.active_sources
   const reportingCountries = kpis?.reporting_countries ?? 0
-  const connectedCountries = data.connected?.countries ?? data.country_scope?.length ?? 0
+  const top1Share = (kpis as Record<string, unknown> | undefined)?.top1_source_share_pct
+  const top1ShareNum = typeof top1Share === 'number' ? top1Share : undefined
 
   return [
     {
@@ -300,9 +300,12 @@ export function adaptDailyMetrics(data: DailyReport): MetricItemVM[] {
       sub: `已分类 ${classified} · Unclassified ${unclassified}`,
     },
     {
-      label: '报道信源 / 国家覆盖',
-      value: `${reportingSources}${activeSources != null ? ` / ${activeSources}` : ''}`,
-      sub: `活跃报道国家 ${reportingCountries} / 接入 ${connectedCountries}`,
+      label: '报道国家 / 报道信源',
+      value: `${reportingCountries} / ${reportingSources}`,
+      sub:
+        top1ShareNum !== undefined
+          ? `Top1 信源占比 ${top1ShareNum}%`
+          : '按信源所属国家统计',
     },
     {
       label: '重点事件数',
@@ -382,7 +385,7 @@ export function adaptPeriodMetrics(data: PeriodReport, cadence: 'weekly' | 'mont
       sub: `已分类 ${classified} · Unclassified ${unclassified}`,
     },
     {
-      label: '报道国家 / 活跃信源',
+      label: '报道国家 / 报道信源',
       value: `${countriesCount}${sourcesUnique != null ? ` / ${sourcesUnique}` : ''}`,
       sub:
         top1Share !== undefined

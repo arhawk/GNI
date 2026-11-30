@@ -1400,6 +1400,11 @@ def build_daily_report(
                     "stories": len(major_events),
                     "articles_analyzed": china_n,
                     "sources_cited": len(reporting_sources),
+                    "top1_source_share_pct": (
+                        round(source_counts.most_common(1)[0][1] / china_n * 100.0, 1)
+                        if china_n and source_counts
+                        else None
+                    ),
                 },
                 "comparisons": {
                     "vs_yesterday": {
