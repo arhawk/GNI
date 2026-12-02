@@ -35,12 +35,13 @@ def _keyed(article_id: str, actor_key: str, action_key: str, *, when: datetime =
 
 
 def _unkeyed(article_id: str, *, when: datetime = T0) -> FingerprintCard:
+    """Truly insufficient card (no grounded action/event description)."""
     return FingerprintCard(
         article_id=article_id,
-        actor="unrecognized actor text",
-        action="unrecognized action text",
-        object="something",
-        summary="something happened",
+        actor=None,
+        action=None,
+        object=None,
+        summary=None,
         published_at=when,
     )
 
@@ -73,7 +74,11 @@ def test_invalid_llm_actor_key_falls_back_to_dictionary():
 def test_invalid_llm_action_key_falls_back_to_dictionary():
     card = FingerprintCard(article_id="a1", actor="unknown", action="gibberish words", llm_action_key="NOT_A_KEY")
     assert card.action_key is None  # dictionary has no mapping; invalid LLM key ignored
-    assert card.is_insufficient is True
+    # Missing action_key alone does not force insufficient when NL action exists.
+    assert card.completeness == "partial"
+    assert card.is_insufficient is False
+    assert card.eligible_for_retrieval is True
+    assert card.eligible_for_auto_merge is False
 
 
 def test_extract_reads_llm_keys_from_structured_candidates():

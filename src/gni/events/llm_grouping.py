@@ -5,8 +5,8 @@ cards of that day and returns groups of card ids. The response is validated stri
 
 - every id must be one of the ids we sent (unknown id -> whole batch rejected);
 - every card may appear in at most one group (duplicate -> whole batch rejected);
-- cards not placed in any group become singleton clusters (insufficient cards are dropped,
-  matching the rule-based path).
+- cards not placed in any group become singleton clusters (insufficient/background cards are
+  dropped, matching the rule-based path; partial unassigned cards stay as singletons).
 
 Any failure (no API key, budget exhausted, HTTP error, invalid JSON, failed validation) falls
 back to the rule-based `cluster_fingerprints` for that day, so the pipeline never stalls on the LLM.
@@ -127,7 +127,7 @@ def group_cards_with_llm(cards: Sequence[FingerprintCard], *, call: CallFn) -> l
             assigned.update(idxs)
             clusters.append(FingerprintCluster(cards=_representative_first([chunk[i] for i in idxs])))
         for i, card in enumerate(chunk):
-            if i not in assigned and not card.is_insufficient:
+            if i not in assigned and not card.is_insufficient and not card.is_background:
                 clusters.append(FingerprintCluster(cards=[card]))
     return clusters
 
@@ -202,6 +202,17 @@ def make_cached_llm_call(
         except Exception:  # any provider failure means fallback for this day
             logger.exception("event grouping: LLM call failed; falling back to rules for this day")
             return None
+        from gni.events.llm_usage import record_call
+
+        # Best-effort token accounting when the provider exposes usage fields.
+        usage = getattr(result, "usage", None) or {}
+        if not isinstance(usage, dict):
+            usage = {}
+        record_call(
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            note="event_grouping",
+        )
         parsed = result.parsed if isinstance(result.parsed, dict) else None
         if parsed is not None:
             cache_dir.mkdir(parents=True, exist_ok=True)

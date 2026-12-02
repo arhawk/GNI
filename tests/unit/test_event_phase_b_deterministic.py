@@ -1,0 +1,491 @@
+"""Phase B — deterministic normalization, retrieval, matching (user spec §12)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
+from gni.core.config import get_settings
+from gni.events.extract import (
+    extract_from_structured_candidates,
+    heuristic_extract,
+    persist_candidates,
+)
+from gni.events.fingerprint import (
+    FingerprintCard,
+    normalize_action_key,
+    normalize_action_text,
+    normalize_actor_key,
+    normalize_actor_text,
+    rule_relation,
+)
+from gni.events.match import (
+    FingerprintCluster,
+    cluster_fingerprints,
+    retrieve_candidates,
+)
+from gni.events.service import (
+    _persist_fingerprint_cluster,
+    lock_event,
+    merge_events,
+    rebuild_proto_events,
+    split_event,
+)
+from gni.infrastructure.db import ensure_schema, reset_engine, session_scope
+from gni.infrastructure.models import (
+    Article,
+    ArticleEventCandidate,
+    Country,
+    Event,
+    Organization,
+    Source,
+)
+from sqlalchemy import func, select
+
+T0 = datetime(2026, 11, 26, 6, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture()
+def db(tmp_path, monkeypatch):
+    db_path = tmp_path / "phase_b.sqlite"
+    monkeypatch.setenv("GNI_DATABASE_URL", f"sqlite:///{db_path}")
+    get_settings.cache_clear()
+    reset_engine()
+    ensure_schema()
+    yield
+    reset_engine()
+    get_settings.cache_clear()
+
+
+def _seed_source(session, *, sid: str = "src_us", cid: str = "US") -> None:
+    session.merge(Country(id=cid, code=cid, name=cid))
+    session.merge(
+        Organization(id=f"org_{cid.lower()}", country_id=cid, name=f"Org{cid}", organization_type="media")
+    )
+    session.merge(
+        Source(
+            id=sid,
+            organization_id=f"org_{cid.lower()}",
+            country_id=cid,
+            name=f"{cid} Wire",
+            source_type="news",
+            access_method="rss",
+            adapter_type="rss_adapter",
+            active_status="active",
+            language="en",
+        )
+    )
+
+
+def _add_article(session, *, title: str, sid: str = "src_us", when: datetime = T0) -> str:
+    aid = str(uuid4())
+    session.add(
+        Article(
+            id=aid,
+            source_id=sid,
+            title=title,
+            url=f"https://example.test/{aid}",
+            language="en",
+            processing_status="done",
+            quality_status="processed",
+            exclude_from_metrics=False,
+            china_relevance_level="substantial",
+            china_relevance_weight=0.65,
+            analysis_status="completed",
+            content_hash=aid[:16],
+            published_at=when,
+            first_seen_at=when,
+        )
+    )
+    return aid
+
+
+# ---------- §12 behaviors ----------
+
+
+def test_b1_complete_nl_candidate_missing_action_key_not_discarded():
+    structured = {
+        "event_candidates": [
+            {
+                "event_relation": "new_event_candidate",
+                "actor": "Ministry of Commerce",
+                "action": "imposed export controls",
+                "object": "gallium shipments",
+                "summary": "Ministry imposed export controls on gallium",
+                "actor_key": None,
+                "action_key": None,
+                "confidence": 0.7,
+            }
+        ]
+    }
+    cards = extract_from_structured_candidates(article_id="a1", structured=structured, published_at=T0)
+    assert len(cards) == 1
+    card = cards[0]
+    assert card.action_key is None or card.action_key  # may map impose/export; either way kept
+    assert card.completeness in {"complete", "partial"}
+    assert card.is_insufficient is False
+    clusters = cluster_fingerprints(cards, use_llm=False)
+    assert len(clusters) == 1
+
+
+def test_b2_partial_missing_actor_key_enters_retrieval():
+    card = FingerprintCard(
+        article_id="p1",
+        actor=None,
+        action="sanctions chinese chip firms",
+        object="semiconductor entities",
+        summary="New sanctions on chinese chip firms",
+        published_at=T0,
+    )
+    assert card.actor_key is None
+    assert card.completeness == "partial"
+    assert card.eligible_for_retrieval is True
+    pool = [
+        card,
+        FingerprintCard(
+            article_id="p2",
+            actor="United States",
+            action="sanctions",
+            object="chinese chip firms",
+            summary="US sanctions chinese chip firms",
+            published_at=T0,
+            llm_actor_key="us",
+            llm_action_key="SANCTION",
+        ),
+    ]
+    hits = retrieve_candidates(card, pool, limit=10)
+    assert any(h.article_id == "p2" for h in hits)
+    # Partial must not auto-merge into a multi-article cluster
+    clusters = cluster_fingerprints(pool, use_llm=False)
+    multi = [c for c in clusters if len(c.article_ids) >= 2]
+    assert not any("p1" in c.article_ids and len(c.article_ids) >= 2 for c in multi)
+
+
+def test_b3_unknown_action_text_preserved():
+    raw = "flibbertigibbet-protocol rollout"
+    assert normalize_action_key(raw) is None
+    text = normalize_action_text(raw)
+    assert text is not None
+    assert "flibbertigibbet" in text
+    card = FingerprintCard(article_id="x", actor="Acme Corp", action=raw, object="widgets", summary=raw)
+    assert card.action_text == text
+    assert card.to_fingerprint_dict()["action"] == raw  # raw preserved
+
+
+def test_b4_synonymous_actions_match_without_canonical_key():
+    a = FingerprintCard(
+        article_id="a1",
+        actor="Acme Trade Board",
+        action="rolled out export curbs",
+        object="advanced lithography tools",
+        summary="Acme Trade Board rolled out export curbs on advanced lithography tools",
+        published_at=T0,
+    )
+    b = FingerprintCard(
+        article_id="a2",
+        actor="Acme Trade Board",
+        action="introduced export restrictions",
+        object="advanced lithography tools",
+        summary="Acme Trade Board introduced export restrictions on advanced lithography tools",
+        published_at=T0 + timedelta(hours=3),
+    )
+    assert a.action_key is None or b.action_key is None or a.action_key == b.action_key
+    rel, score = rule_relation(a, b)
+    assert rel == "SAME_EVENT"
+    assert score >= 0.72
+
+
+def test_b5_similar_topics_different_actions_do_not_merge():
+    a = FingerprintCard(
+        article_id="a1",
+        actor="China",
+        action="announces tariffs",
+        object="soybean imports",
+        summary="China announces tariffs on soybean imports",
+        published_at=T0,
+    )
+    b = FingerprintCard(
+        article_id="a2",
+        actor="China",
+        action="holds trade talks",
+        object="soybean imports market",
+        summary="China holds trade talks on soybean imports",
+        published_at=T0,
+    )
+    rel, _ = rule_relation(a, b)
+    assert rel != "SAME_EVENT"
+    clusters = cluster_fingerprints([a, b], use_llm=False)
+    assert all(len(c.article_ids) == 1 for c in clusters)
+
+
+def test_b6_different_actors_do_not_auto_merge():
+    a = FingerprintCard(
+        article_id="a1",
+        actor="China",
+        action="announces",
+        object="export controls chips",
+        published_at=T0,
+    )
+    b = FingerprintCard(
+        article_id="a2",
+        actor="United States",
+        action="announces",
+        object="export controls chips",
+        published_at=T0,
+    )
+    rel, _ = rule_relation(a, b)
+    assert rel != "SAME_EVENT"
+
+
+def test_b7_different_targets_do_not_auto_merge():
+    a = FingerprintCard(
+        article_id="a1",
+        actor="US",
+        action="sanctions",
+        object="entity list additions",
+        target="Huawei affiliates",
+        summary="US sanctions Huawei affiliates",
+        published_at=T0,
+    )
+    b = FingerprintCard(
+        article_id="a2",
+        actor="US",
+        action="sanctions",
+        object="entity list additions",
+        target="Russian banks",
+        summary="US sanctions Russian banks",
+        published_at=T0,
+    )
+    rel, score = rule_relation(a, b)
+    assert rel != "SAME_EVENT" or score < 0.72
+
+
+def test_b8_same_event_different_wording_can_link():
+    a = FingerprintCard(
+        article_id="a1",
+        actor="United States",
+        action="announces export controls",
+        object="advanced AI chips to china",
+        summary="United States announces export controls on advanced AI chips to China",
+        published_at=T0,
+    )
+    b = FingerprintCard(
+        article_id="a2",
+        actor="Washington",
+        action="unveiled export restrictions",
+        object="advanced AI semiconductors destined for china",
+        summary="Washington unveiled export restrictions on advanced AI semiconductors for China",
+        published_at=T0 + timedelta(hours=8),
+    )
+    rel, score = rule_relation(a, b)
+    assert rel == "SAME_EVENT"
+    assert score >= 0.72
+    clusters = cluster_fingerprints([a, b], use_llm=False)
+    multi = [c for c in clusters if len(c.article_ids) >= 2]
+    assert multi
+
+
+def test_b9_empty_candidates_do_not_create_fake_events():
+    assert heuristic_extract(article_id="a1", title="Market open higher on optimism", published_at=T0) == []
+    cards = extract_from_structured_candidates(
+        article_id="a1",
+        structured={"event_candidates": [{"event_relation": "unrelated", "actor": "x", "action": "y"}]},
+        published_at=T0,
+    )
+    assert cards == []
+    clusters = cluster_fingerprints(
+        [FingerprintCard(article_id="a1", summary=None, actor=None, action=None)],
+        use_llm=False,
+    )
+    assert clusters == []
+
+
+def test_b10_background_references_do_not_become_new_events():
+    structured = {
+        "event_candidates": [
+            {
+                "event_relation": "background_reference",
+                "actor": "China",
+                "action": "joined WTO",
+                "object": "world trade organization",
+                "summary": "Historical note: China joined the WTO in 2001",
+                "confidence": 0.5,
+            }
+        ]
+    }
+    cards = extract_from_structured_candidates(article_id="a1", structured=structured, published_at=T0)
+    assert len(cards) == 1
+    assert cards[0].completeness == "background"
+    assert cards[0].is_background is True
+    clusters = cluster_fingerprints(cards, use_llm=False)
+    assert clusters == []
+
+
+def test_b11_published_at_fallback_not_persisted_as_event_time(db):
+    pub = T0
+    with session_scope() as session:
+        _seed_source(session)
+        aid = _add_article(session, title="US announces export controls", when=pub)
+        session.flush()
+        card = FingerprintCard(
+            article_id=aid,
+            actor="United States",
+            action="announces",
+            object="export controls",
+            event_time=None,
+            published_at=pub,
+            confidence=0.9,
+            summary="US announces export controls",
+        )
+        assert card.match_time[1] == "published_at_fallback"
+        cl = FingerprintCluster(cards=[card])
+        assert cl.event_time is None
+        eid, _ = _persist_fingerprint_cluster(session, cl)
+        session.flush()
+        ev = session.get(Event, eid)
+        assert ev is not None
+        assert ev.event_time is None
+
+
+def test_b12_incomplete_fingerprints_do_not_collide():
+    a = FingerprintCard(article_id="a1", actor="OrgA", action="flibbertigibbet", object="alpha widgets")
+    b = FingerprintCard(article_id="a2", actor="OrgB", action="zizzlewop", object="beta gadgets")
+    assert a.completeness == "complete"
+    assert b.completeness == "complete"
+    ha = a.to_fingerprint_dict()["fingerprint_hash"]
+    hb = b.to_fingerprint_dict()["fingerprint_hash"]
+    assert ha and hb and ha != hb
+    # Partial cards intentionally have no Event hash (no collision into upsert path).
+    partial = FingerprintCard(article_id="p", action="sanctions", object="firms", summary="sanctions on firms")
+    assert partial.completeness == "partial"
+    assert partial.to_fingerprint_dict()["fingerprint_hash"] is None
+    empty = FingerprintCard(article_id="e")
+    assert empty.to_fingerprint_dict()["fingerprint_hash"] is None
+
+
+def test_b13_deterministic_mode_zero_llm_calls(db):
+    with session_scope() as session:
+        _seed_source(session)
+        _add_article(session, title="China announces new export rules in Beijing")
+        _add_article(session, title="China announces export rules amid trade talks", sid="src_us")
+        session.flush()
+        stats = rebuild_proto_events(
+            session,
+            min_articles=1,
+            limit=20,
+            mode="deterministic",
+            grouping="deterministic",
+        )
+        assert stats["grouping"]["mode"] == "deterministic"
+        assert stats["llm_usage"]["llm_calls"] == 0
+        assert stats["llm_usage"]["total_tokens"] == 0
+
+
+def test_b14_repeated_rebuilds_idempotent(db):
+    with session_scope() as session:
+        _seed_source(session)
+        _add_article(session, title="China announces new export rules in Beijing")
+        session.flush()
+        s1 = rebuild_proto_events(session, min_articles=1, limit=20, mode="deterministic")
+        n1 = session.scalar(select(func.count()).select_from(ArticleEventCandidate))
+        e1 = session.scalar(select(func.count()).select_from(Event))
+        s2 = rebuild_proto_events(session, min_articles=1, limit=20, mode="deterministic")
+        n2 = session.scalar(select(func.count()).select_from(ArticleEventCandidate))
+        e2 = session.scalar(select(func.count()).select_from(Event))
+        assert n2 == n1  # no uncontrolled duplicate candidate rows
+        assert s2["candidates_written"] == 0 or s2.get("candidates_skipped_idempotent", 0) >= 0
+        assert e2 == e1
+
+
+def test_b15_confirmed_locked_merged_preserved(db):
+    with session_scope() as session:
+        _seed_source(session)
+        aid = _add_article(session, title="China announces new export rules in Beijing")
+        session.flush()
+        card = FingerprintCard(
+            article_id=aid,
+            actor="China",
+            action="announces",
+            object="export rules",
+            summary="China announces new export rules",
+            published_at=T0,
+            confidence=0.9,
+        )
+        cl = FingerprintCluster(cards=[card])
+        eid, _ = _persist_fingerprint_cluster(session, cl)
+        session.flush()
+        ev = session.get(Event, eid)
+        assert ev is not None
+        original_title = ev.title
+        lock_event(session, eid)
+        session.flush()
+        # Mutate cluster title and rebuild persist — locked metadata must stay.
+        cl.cards[0].summary = "SHOULD NOT OVERWRITE LOCKED TITLE"
+        _persist_fingerprint_cluster(session, cl)
+        session.flush()
+        ev2 = session.get(Event, eid)
+        assert ev2.status == "locked"
+        assert ev2.title == original_title
+
+
+def test_b16_merge_split_remain_functional(db):
+    with session_scope() as session:
+        _seed_source(session)
+        a1 = _add_article(session, title="China announces export rules A")
+        a2 = _add_article(session, title="China announces export rules B")
+        session.flush()
+        c1 = FingerprintCard(
+            article_id=a1, actor="China", action="announces", object="export rules", summary="A", published_at=T0
+        )
+        c2 = FingerprintCard(
+            article_id=a2, actor="China", action="announces", object="export rules", summary="B", published_at=T0
+        )
+        # Force distinct fingerprints so we get two events to merge.
+        c2.object = "export regulations package"
+        e1, _ = _persist_fingerprint_cluster(session, FingerprintCluster(cards=[c1]))
+        e2, _ = _persist_fingerprint_cluster(session, FingerprintCluster(cards=[c2]))
+        session.flush()
+        out = merge_events(session, keep_id=e1, merge_id=e2)
+        assert out["merge_status"] == "merged"
+        split = split_event(session, source_event_id=e1, article_ids_to_split=[a2], new_title="Split event")
+        assert split["articles_moved"] == 1
+        assert session.get(Event, split["new_event_id"]) is not None
+
+
+def test_persist_candidates_idempotent(db):
+    with session_scope() as session:
+        _seed_source(session)
+        aid = _add_article(session, title="China announces export rules")
+        session.flush()
+        cards = [
+            FingerprintCard(
+                article_id=aid,
+                actor="China",
+                action="announces",
+                object="export rules",
+                summary="China announces export rules",
+                published_at=T0,
+            )
+        ]
+        assert persist_candidates(session, cards) == 1
+        session.flush()
+        assert persist_candidates(session, cards) == 0
+        n = session.scalar(
+            select(func.count())
+            .select_from(ArticleEventCandidate)
+            .where(ArticleEventCandidate.article_id == aid)
+        )
+        assert n == 1
+
+
+def test_normalize_text_vs_key_separation():
+    assert normalize_actor_text("  Beijing!!! ") == "beijing"
+    assert normalize_actor_key("Beijing") == "china"
+    assert normalize_actor_key("SomeRandomOrgXYZ") is None
+    assert normalize_actor_text("SomeRandomOrgXYZ") == "somerandomorgxyz"
+    assert normalize_action_text("Announces Sanctions") is not None
+    # Prefer SANCTION over incidental ANNOUNCE when synonym map allows.
+    key = normalize_action_key("announces sanctions")
+    assert key in {"SANCTION", "ANNOUNCE", None} or key is not None

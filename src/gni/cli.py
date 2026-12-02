@@ -153,14 +153,24 @@ def cmd_events_rebuild(args: argparse.Namespace) -> int:
     from gni.infrastructure.db import ensure_schema, session_scope
 
     ensure_schema()
+    mode = getattr(args, "mode", None)
+    grouping = getattr(args, "grouping", None)
+    # Deterministic mode: zero LLM. Default grouping remains llm_daily unless overridden.
+    if mode == "deterministic":
+        grouping = "deterministic"
+    elif not grouping:
+        grouping = "llm_daily"
     with session_scope() as session:
         stats = rebuild_proto_events(
             session,
             min_articles=args.min_articles,
             limit=args.limit,
             extract=not bool(getattr(args, "skip_extract", False)),
+            use_llm=grouping != "deterministic" and not bool(getattr(args, "no_llm", False)),
+            grouping=grouping,
+            mode=mode,
         )
-    print(json.dumps({"status": "ok", **stats}, ensure_ascii=False, indent=2))
+    print(json.dumps({"status": "ok", **stats}, ensure_ascii=False, indent=2, default=str))
     return 0
 
 
@@ -600,6 +610,26 @@ def main(argv: list[str] | None = None) -> None:
         "--skip-extract",
         action="store_true",
         help="Skip writing new article_event_candidates (use existing / on-the-fly)",
+    )
+    p_ereb.add_argument(
+        "--mode",
+        choices=["deterministic", "legacy"],
+        default=None,
+        help=(
+            "Matching mode. 'deterministic' = zero LLM calls (RapidFuzz/TF-IDF/Jaccard); "
+            "reports llm_calls=0. Default remains legacy llm_daily grouping until Phase D."
+        ),
+    )
+    p_ereb.add_argument(
+        "--grouping",
+        choices=["llm_daily", "rule", "deterministic"],
+        default=None,
+        help="Grouping strategy (default: llm_daily). Prefer --mode deterministic for Phase B.",
+    )
+    p_ereb.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Disable LLM relation judge / grouping even in legacy modes",
     )
     p_ereb.set_defaults(func=cmd_events_rebuild)
     p_eext = events_sub.add_parser("extract", help="Extract event fingerprint candidates")

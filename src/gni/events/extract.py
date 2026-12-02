@@ -1,4 +1,4 @@
-"""Extract article event candidates (heuristic + optional LLM)."""
+"""Extract article event candidates (heuristic + structured AI) — Phase B idempotent path."""
 
 from __future__ import annotations
 
@@ -7,14 +7,13 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-# datetime used for candidate.event_time parse in load_latest_cards
-
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gni.events.fingerprint import (
+    CANDIDATE_SCHEMA_VERSION,
     FingerprintCard,
-    normalize_action,
+    normalize_action_key,
     tokenize,
     valid_action_key,
     valid_actor_key,
@@ -40,6 +39,44 @@ _EN_PATTERNS = [
     ),
 ]
 
+_CLEAR_ACTION_TOKENS = frozenset(
+    {
+        "announce",
+        "announces",
+        "announced",
+        "unveil",
+        "unveils",
+        "sign",
+        "signs",
+        "signed",
+        "sanction",
+        "sanctions",
+        "launch",
+        "launches",
+        "visit",
+        "visits",
+        "meet",
+        "meets",
+        "warn",
+        "warns",
+        "approve",
+        "approves",
+        "invest",
+        "invests",
+        "accuse",
+        "accuses",
+        "respond",
+        "responds",
+        "宣布",
+        "签署",
+        "制裁",
+        "访问",
+        "会晤",
+    }
+)
+
+PROMPT_VERSION = "deterministic_v0.2"
+
 
 def _china_spans_from_analysis(structured: dict[str, Any] | None) -> list[str]:
     if not structured:
@@ -56,6 +93,18 @@ def _china_spans_from_analysis(structured: dict[str, Any] | None) -> list[str]:
     return out[:5]
 
 
+def _has_clear_action_signal(title: str | None) -> bool:
+    if not title:
+        return False
+    for tok in re.findall(r"[A-Za-z\u4e00-\u9fff]+", title):
+        if tok.lower() in _CLEAR_ACTION_TOKENS:
+            return True
+        if normalize_action_key(tok) and tok.lower() in _CLEAR_ACTION_TOKENS:
+            return True
+    # Pattern match also counts as a clear action signal.
+    return any(p.search(title) for p in _EN_PATTERNS)
+
+
 def heuristic_extract(
     *,
     article_id: str,
@@ -65,7 +114,11 @@ def heuristic_extract(
     analysis_id: str | None = None,
     article_version_id: str | None = None,
 ) -> list[FingerprintCard]:
-    """Weak candidates from title (+ china spans). One card per matched pattern, else title fallback."""
+    """Weak candidates from title (+ china spans).
+
+    Title-only fallback creates a formal candidate only when a clear action signal is present.
+    Does not fabricate actor/action when signals are absent.
+    """
     text = title or ""
     for span in spans or []:
         if span and span not in text:
@@ -99,71 +152,102 @@ def heuristic_extract(
         )
         break  # first pattern wins for MVP
 
-    if not cards:
-        # Fallback: China + dominant action verb from title, object = remaining tokens
-        action_key = None
-        for tok in re.findall(r"[A-Za-z\u4e00-\u9fff]+", title or ""):
-            ak = normalize_action(tok)
-            if ak and ak != "UNKNOWN" and tok.lower() in {
-                "announce",
-                "announces",
-                "announced",
-                "unveil",
-                "unveils",
-                "sign",
-                "signs",
-                "signed",
-                "sanction",
-                "sanctions",
-                "launch",
-                "launches",
-                "visit",
-                "visits",
-                "meet",
-                "meets",
-                "warn",
-                "warns",
-                "approve",
-                "approves",
-                "invest",
-                "invests",
-                "accuse",
-                "accuses",
-                "respond",
-                "responds",
-                "宣布",
-                "签署",
-                "制裁",
-                "访问",
-                "会晤",
-            }:
-                action_key = tok
-                break
-        toks = tokenize(title)
-        obj_toks = sorted(toks - {"china", "chinese", "beijing"})[:8]
-        loc_label, loc_cid = guess_location_from_text(text)
-        cards.append(
-            FingerprintCard(
-                article_id=article_id,
-                actor="China" if "china" in (title or "").lower() or "chinese" in (title or "").lower() else None,
-                action=action_key,
-                object=" ".join(obj_toks) if obj_toks else (title or "")[:120],
-                location_label=loc_label,
-                location_country_id=loc_cid,
-                summary=(title or "")[:280],
-                published_at=published_at,
-                confidence=0.35,
-                evidence={"title": title, "mode": "fallback"},
-                analysis_id=analysis_id,
-                article_version_id=article_version_id,
-            )
+    if cards:
+        return cards
+
+    # Title-only fallback: require a clear action signal; never fabricate actor/action.
+    if not _has_clear_action_signal(title):
+        return []
+
+    action_surface: str | None = None
+    for tok in re.findall(r"[A-Za-z\u4e00-\u9fff]+", title or ""):
+        if tok.lower() in _CLEAR_ACTION_TOKENS:
+            action_surface = tok
+            break
+    toks = tokenize(title)
+    obj_toks = sorted(toks - {"china", "chinese", "beijing"})[:8]
+    loc_label, loc_cid = guess_location_from_text(text)
+    # Actor only when the title literally mentions China (no fabricated country mapping).
+    actor = None
+    low = (title or "").lower()
+    if "china" in low or "chinese" in low or "beijing" in low:
+        actor = "China"
+    cards.append(
+        FingerprintCard(
+            article_id=article_id,
+            actor=actor,
+            action=action_surface,
+            object=" ".join(obj_toks) if obj_toks else (title or "")[:120],
+            location_label=loc_label,
+            location_country_id=loc_cid,
+            summary=(title or "")[:280],
+            published_at=published_at,
+            confidence=0.35,
+            evidence={"title": title, "mode": "fallback_clear_action"},
+            analysis_id=analysis_id,
+            article_version_id=article_version_id,
         )
+    )
     return cards
 
 
+def _candidate_content_key(card: FingerprintCard) -> str:
+    """Stable content identity for idempotent persistence (no DB unique constraint added)."""
+    fp = card.to_fingerprint_dict()
+    # Prefer fingerprint_hash when present; else compose from preserved NL fields.
+    if fp.get("fingerprint_hash"):
+        return str(fp["fingerprint_hash"])
+    parts = [
+        str(fp.get("actor") or ""),
+        str(fp.get("action") or ""),
+        str(fp.get("object") or ""),
+        str(fp.get("summary") or ""),
+        str(fp.get("event_time") or ""),
+        str((fp.get("qualifiers") or {}).get("event_relation") or ""),
+        str(fp.get("completeness") or ""),
+    ]
+    return "|".join(parts)
+
+
 def persist_candidates(session: Session, cards: list[FingerprintCard]) -> int:
+    """Idempotent write: skip rows that already exist for (article_id, content key, schema)."""
+    if not cards:
+        return 0
+    article_ids = {c.article_id for c in cards}
+    existing_rows = list(
+        session.scalars(
+            select(ArticleEventCandidate).where(ArticleEventCandidate.article_id.in_(article_ids))
+        ).all()
+    )
+    existing_keys: set[tuple[str, str, str]] = set()
+    for row in existing_rows:
+        fp = row.fingerprint or {}
+        key = str(fp.get("fingerprint_hash") or "")
+        if not key:
+            key = "|".join(
+                [
+                    str(fp.get("actor") or ""),
+                    str(fp.get("action") or ""),
+                    str(fp.get("object") or ""),
+                    str(fp.get("summary") or ""),
+                    str(fp.get("event_time") or ""),
+                    str((fp.get("qualifiers") or {}).get("event_relation") or ""),
+                    str(fp.get("completeness") or ""),
+                ]
+            )
+        existing_keys.add((row.article_id, key, row.schema_version or ""))
+
     n = 0
     for card in cards:
+        content_key = _candidate_content_key(card)
+        schema = CANDIDATE_SCHEMA_VERSION
+        ident = (card.article_id, content_key, schema)
+        if ident in existing_keys:
+            continue
+        # Also skip if an older schema already holds the same content for this article.
+        legacy = (card.article_id, content_key, "event_fingerprint_v0.1")
+        if legacy in existing_keys or (card.article_id, content_key, "") in existing_keys:
+            continue
         session.add(
             ArticleEventCandidate(
                 id=str(uuid4()),
@@ -172,13 +256,47 @@ def persist_candidates(session: Session, cards: list[FingerprintCard]) -> int:
                 analysis_id=card.analysis_id,
                 fingerprint=card.to_fingerprint_dict(),
                 evidence=card.evidence,
-                schema_version="event_fingerprint_v0.1",
-                prompt_version="heuristic_v0.1",
+                schema_version=schema,
+                prompt_version=PROMPT_VERSION,
                 confidence=card.confidence,
             )
         )
+        existing_keys.add(ident)
         n += 1
     return n
+
+
+def _recover_fields_from_context(
+    *,
+    actor: str | None,
+    action: str | None,
+    obj: str | None,
+    summary: str | None,
+    title: str | None,
+    spans: list[str] | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Deterministic field recovery only — never fabricate actor/action."""
+    if not action:
+        hay = " ".join(x for x in [summary, title, *(spans or [])] if x)
+        for tok in re.findall(r"[A-Za-z\u4e00-\u9fff]+", hay or ""):
+            if tok.lower() in _CLEAR_ACTION_TOKENS:
+                action = tok
+                break
+    if not obj:
+        if summary and summary.strip():
+            obj = summary.strip()[:120]
+        elif spans:
+            obj = spans[0][:120]
+    # Actor: only recover when title/summary literally contains a known alias surface —
+    # still goes through normalize later; we do not invent a country.
+    if not actor:
+        hay = f"{summary or ''} {title or ''}"
+        low = hay.lower()
+        for surface in ("united states", "washington", "beijing", "china", "chinese", "russia", "moscow"):
+            if surface in low:
+                actor = surface.title() if surface != "u.s." else "United States"
+                break
+    return actor, action, obj
 
 
 def extract_from_structured_candidates(
@@ -188,13 +306,20 @@ def extract_from_structured_candidates(
     published_at: datetime | None,
     analysis_id: str | None = None,
     article_version_id: str | None = None,
+    title: str | None = None,
 ) -> list[FingerprintCard]:
-    """Consume Phase 3 structured event_candidates[] first; never fill NULL event_time with published_at."""
+    """Consume Article Intelligence event_candidates[]; never fill NULL event_time with published_at.
+
+    Missing actor_key/action_key do not independently invalidate a candidate.
+    background_reference cards are kept as contextual (completeness=background), not auto-new-events.
+    unrelated is excluded.
+    """
     if not isinstance(structured, dict):
         return []
     raw_cands = structured.get("event_candidates")
     if not isinstance(raw_cands, list) or not raw_cands:
         return []
+    spans = _china_spans_from_analysis(structured)
     cards: list[FingerprintCard] = []
     for item in raw_cands:
         if not isinstance(item, dict):
@@ -208,6 +333,15 @@ def extract_from_structured_candidates(
         summary = str(item.get("summary") or "").strip() or None
         if not (actor or action or obj or summary):
             continue
+        # Deterministic recovery of missing NL fields (never fabricates when no signal).
+        actor, action, obj = _recover_fields_from_context(
+            actor=actor,
+            action=action,
+            obj=obj,
+            summary=summary,
+            title=title,
+            spans=spans,
+        )
         et_raw = item.get("event_time")
         event_time: datetime | None = None
         if isinstance(et_raw, str) and et_raw.strip():
@@ -228,13 +362,16 @@ def extract_from_structured_candidates(
                 location_country_id=loc_cid,
                 qualifiers={"event_relation": relation},
                 summary=(summary or f"{actor or ''} {action or ''} {obj or ''}".strip())[:280],
-                event_time=event_time,  # Explicitly None when unknown
+                event_time=event_time,  # Explicitly None when unknown — never published_at
                 published_at=published_at,
                 confidence=float(item.get("confidence") or 0.55),
                 evidence={
                     "mode": "article_intelligence_v2",
                     "event_relation": relation,
                     "event_evidence_refs": list(item.get("event_evidence_refs") or []),
+                    "raw_actor": item.get("actor"),
+                    "raw_action": item.get("action"),
+                    "raw_object": item.get("object"),
                 },
                 analysis_id=analysis_id,
                 article_version_id=article_version_id,
@@ -251,7 +388,7 @@ def extract_for_articles(
     article_ids: list[str] | None = None,
     limit: int = 500,
 ) -> dict[str, Any]:
-    """Extract and append candidates for China-set articles (prefers structured event_candidates[])."""
+    """Extract and idempotently persist candidates for China-set articles."""
     q = select(Article).where(
         Article.exclude_from_metrics.is_(False),
         Article.china_relevance_level.in_(list(CHINA_INCLUDE_LEVELS)),
@@ -261,6 +398,7 @@ def extract_for_articles(
     articles = list(session.scalars(q.limit(limit)).all())
     analyses = _latest_analyses(session, [a.id for a in articles])
     written = 0
+    skipped = 0
     cards_out: list[FingerprintCard] = []
     for a in articles:
         analysis: ArticleAnalysis | None = analyses.get(a.id)
@@ -271,6 +409,7 @@ def extract_for_articles(
             published_at=a.published_at,
             analysis_id=analysis.id if analysis else None,
             article_version_id=analysis.article_version_id if analysis else None,
+            title=a.title,
         )
         if not cards:
             spans = _china_spans_from_analysis(structured)
@@ -282,14 +421,57 @@ def extract_for_articles(
                 analysis_id=analysis.id if analysis else None,
                 article_version_id=analysis.article_version_id if analysis else None,
             )
+        before = written
         written += persist_candidates(session, cards)
+        skipped += max(0, len(cards) - (written - before))
         cards_out.extend(cards)
     session.flush()
-    return {"articles": len(articles), "candidates_written": written, "cards": cards_out}
+    return {
+        "articles": len(articles),
+        "candidates_written": written,
+        "candidates_skipped_idempotent": skipped,
+        "cards": cards_out,
+    }
+
+
+def _card_from_row(row: ArticleEventCandidate, article: Article) -> FingerprintCard:
+    fp = row.fingerprint or {}
+    loc = fp.get("location") or {}
+    et = fp.get("event_time")
+    event_time = None
+    if isinstance(et, str):
+        try:
+            event_time = datetime.fromisoformat(et.replace("Z", "+00:00"))
+        except ValueError:
+            event_time = None
+    return FingerprintCard(
+        article_id=article.id,
+        actor=fp.get("actor"),
+        action=fp.get("action"),
+        object=fp.get("object"),
+        target=fp.get("target"),
+        event_type=fp.get("event_type"),
+        location_label=loc.get("label"),
+        location_country_id=loc.get("country_id"),
+        qualifiers=fp.get("qualifiers") or {},
+        summary=fp.get("summary"),
+        event_time=event_time,
+        published_at=article.published_at or article.first_seen_at,
+        confidence=row.confidence or 0.5,
+        evidence=row.evidence or {},
+        analysis_id=row.analysis_id,
+        article_version_id=row.article_version_id,
+        llm_actor_key=valid_actor_key(fp.get("llm_actor_key")),
+        llm_action_key=valid_action_key(fp.get("llm_action_key")),
+    )
 
 
 def load_latest_cards(session: Session, *, limit_articles: int = 500) -> list[FingerprintCard]:
-    """Rebuild cards from latest candidate row per article (or extract on the fly)."""
+    """Rebuild cards from persisted candidates (deduped) or structured/heuristic on the fly.
+
+    Prefers structured_result when no candidate rows exist (avoids silent heuristic-only reload).
+    Loads distinct content keys per article rather than a hard latest-3 truncate.
+    """
     articles = list(
         session.scalars(
             select(Article)
@@ -308,53 +490,42 @@ def load_latest_cards(session: Session, *, limit_articles: int = 500) -> list[Fi
                 select(ArticleEventCandidate)
                 .where(ArticleEventCandidate.article_id == a.id)
                 .order_by(ArticleEventCandidate.created_at.desc())
-                .limit(3)
             ).all()
         )
         if rows:
+            seen: set[str] = set()
             for row in rows:
-                fp = row.fingerprint or {}
-                loc = fp.get("location") or {}
-                et = fp.get("event_time")
-                event_time = None
-                if isinstance(et, str):
-                    try:
-                        event_time = datetime.fromisoformat(et.replace("Z", "+00:00"))
-                    except ValueError:
-                        event_time = None
-                cards.append(
-                    FingerprintCard(
-                        article_id=a.id,
-                        actor=fp.get("actor"),
-                        action=fp.get("action"),
-                        object=fp.get("object"),
-                        target=fp.get("target"),
-                        event_type=fp.get("event_type"),
-                        location_label=loc.get("label"),
-                        location_country_id=loc.get("country_id"),
-                        qualifiers=fp.get("qualifiers") or {},
-                        summary=fp.get("summary"),
-                        event_time=event_time,
-                        published_at=a.published_at or a.first_seen_at,
-                        confidence=row.confidence or 0.5,
-                        evidence=row.evidence or {},
-                        analysis_id=row.analysis_id,
-                        article_version_id=row.article_version_id,
-                        llm_actor_key=valid_actor_key(fp.get("llm_actor_key")),
-                        llm_action_key=valid_action_key(fp.get("llm_action_key")),
-                    )
-                )
+                card = _card_from_row(row, a)
+                key = _candidate_content_key(card)
+                if key in seen:
+                    continue
+                seen.add(key)
+                cards.append(card)
+                # Soft bound per article to avoid pathological growth in one rebuild.
+                if len(seen) >= 12:
+                    break
         else:
             analysis = analyses.get(a.id)
             structured = (analysis.structured_result if analysis else None) or {}
-            spans = _china_spans_from_analysis(structured)
-            cards.extend(
-                heuristic_extract(
-                    article_id=a.id,
-                    title=a.title or "",
-                    published_at=a.published_at or a.first_seen_at,
-                    spans=spans,
-                    analysis_id=analysis.id if analysis else None,
-                )
+            structured_cards = extract_from_structured_candidates(
+                article_id=a.id,
+                structured=structured,
+                published_at=a.published_at or a.first_seen_at,
+                analysis_id=analysis.id if analysis else None,
+                article_version_id=analysis.article_version_id if analysis else None,
+                title=a.title,
             )
+            if structured_cards:
+                cards.extend(structured_cards)
+            else:
+                spans = _china_spans_from_analysis(structured)
+                cards.extend(
+                    heuristic_extract(
+                        article_id=a.id,
+                        title=a.title or "",
+                        published_at=a.published_at or a.first_seen_at,
+                        spans=spans,
+                        analysis_id=analysis.id if analysis else None,
+                    )
+                )
     return cards
