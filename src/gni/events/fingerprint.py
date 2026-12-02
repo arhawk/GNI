@@ -213,7 +213,109 @@ def tokenize(text: str | None) -> set[str]:
     if not text:
         return set()
     toks = re.findall(r"[a-z0-9\u4e00-\u9fff]+", text.lower())
-    return {t for t in toks if t not in STOPWORDS and len(t) > 1}
+    # Keep digit tokens of any length (instance IDs like "0"/"7") — length>1 only for words.
+    return {t for t in toks if t not in STOPWORDS and (t.isdigit() or len(t) > 1)}
+
+
+# Labels that mark distinct real-world instances when paired with a number.
+_INSTANCE_LABEL_STEMS = {
+    "batch": "batch",
+    "batches": "batch",
+    "round": "round",
+    "rounds": "round",
+    "measure": "measure",
+    "measures": "measure",
+    "case": "case",
+    "cases": "case",
+    "day": "day",
+    "days": "day",
+    "fill": "fill",
+    "visit": "visit",
+    "visits": "visit",
+    "topic": "topic",
+    "topics": "topic",
+    "tool": "tool",
+    "tools": "tool",
+    "firm": "firm",
+    "firms": "firm",
+    "official": "official",
+    "officials": "official",
+    "import": "import",
+    "imports": "import",
+    "control": "control",
+    "controls": "control",
+    "chip": "chip",
+    "chips": "chip",
+    "semiconductor": "semiconductor",
+    "semiconductors": "semiconductor",
+    "affiliate": "affiliate",
+    "affiliates": "affiliate",
+    "bank": "bank",
+    "banks": "bank",
+}
+
+_INSTANCE_LABELED_RE = re.compile(
+    r"\b("
+    + "|".join(sorted(_INSTANCE_LABEL_STEMS.keys(), key=len, reverse=True))
+    + r")\s*[#:\-]?\s*(\d+)\b",
+    re.IGNORECASE,
+)
+_INSTANCE_TRAILING_NUM_RE = re.compile(r"(?<![a-z0-9])(\d+)\s*$", re.IGNORECASE)
+
+
+def extract_instance_markers(*texts: str | None) -> frozenset[str]:
+    """Extract instance-discriminating markers (batch/round/measure/N, trailing IDs).
+
+    Distinct markers imply distinct real-world events even when actor+action overlap.
+    """
+    markers: set[str] = set()
+    for raw in texts:
+        if not raw or not str(raw).strip():
+            continue
+        s = _strip_punct_ws(str(raw)).lower()
+        for m in _INSTANCE_LABELED_RE.finditer(s):
+            label = _INSTANCE_LABEL_STEMS.get(m.group(1).lower(), m.group(1).lower())
+            markers.add(f"{label}:{m.group(2)}")
+        # Trailing number as a generic instance id when no labeled marker captured it.
+        tm = _INSTANCE_TRAILING_NUM_RE.search(s)
+        if tm:
+            markers.add(f"n:{tm.group(1)}")
+    return frozenset(markers)
+
+
+def _labeled_markers(markers: Iterable[str] | None) -> set[str]:
+    """Markers with a semantic label (batch:19), excluding bare trailing n:19."""
+    return {m for m in (markers or []) if not str(m).startswith("n:")}
+
+
+def instance_markers_conflict(a: Iterable[str] | None, b: Iterable[str] | None) -> bool:
+    """True when both sides carry instance markers that disagree.
+
+    If both sides have *labeled* markers (batch/round/measure/…), those alone decide:
+    sharing only a bare trailing ``n:N`` is not enough to treat them as the same instance
+    (e.g. ``batch:15`` vs ``control:15`` must conflict).
+    """
+    sa, sb = set(a or []), set(b or [])
+    if not sa or not sb:
+        return False
+    la, lb = _labeled_markers(sa), _labeled_markers(sb)
+    if la and lb:
+        return la.isdisjoint(lb)
+    return sa.isdisjoint(sb)
+
+
+def instance_markers_shared(a: Iterable[str] | None, b: Iterable[str] | None) -> set[str]:
+    """Shared markers used for retrieval boost / score bonus (prefer labeled overlap)."""
+    sa, sb = set(a or []), set(b or [])
+    la, lb = _labeled_markers(sa), _labeled_markers(sb)
+    if la and lb:
+        return la & lb
+    return sa & sb
+
+
+def instance_markers_compatible(a: Iterable[str] | None, b: Iterable[str] | None) -> bool:
+    """Compatible unless both sides have markers that fully disagree."""
+    return not instance_markers_conflict(a, b)
 
 
 def _strip_punct_ws(s: str) -> str:
@@ -347,9 +449,17 @@ def object_overlap(a: str | None, b: str | None) -> float:
         if (a or "").strip() and (a or "").strip().lower() == (b or "").strip().lower():
             return 1.0
         return 0.0
+    # Numeric tokens are instance-sensitive: conflicting digits tank overlap.
+    nums_a = {t for t in ta if t.isdigit()}
+    nums_b = {t for t in tb if t.isdigit()}
+    if nums_a and nums_b and nums_a.isdisjoint(nums_b):
+        return 0.15
     inter = len(ta & tb)
     union = len(ta | tb)
-    return inter / union if union else 0.0
+    base = inter / union if union else 0.0
+    if nums_a and nums_b and nums_a == nums_b:
+        base = min(1.0, base + 0.15)
+    return base
 
 
 def jaccard(a: Iterable[str] | None, b: Iterable[str] | None) -> float:
@@ -516,6 +626,11 @@ class FingerprintCard:
         return self.completeness == "complete"
 
     @property
+    def instance_markers(self) -> frozenset[str]:
+        """Discriminators like batch:19 / round:2 / n:7 from object, target, summary."""
+        return extract_instance_markers(self.object, self.target, self.summary, self.action)
+
+    @property
     def match_time(self) -> tuple[datetime | None, str | None]:
         """Time used only for SAME_EVENT matching tolerance — never as Event.event_time.
 
@@ -544,6 +659,8 @@ class FingerprintCard:
         toks |= {f"st:{t}" for t in tokenize(self.summary)}
         if self.target:
             toks |= {f"tg:{t}" for t in tokenize(self.target)}
+        # Instance markers are first-class retrieval keys (batch:N, n:N, …).
+        toks |= {f"im:{m}" for m in self.instance_markers}
         return toks
 
     def to_fingerprint_dict(self) -> dict[str, Any]:
@@ -668,6 +785,10 @@ def score_pair(
             target_conflict = True
             target_penalty = 0.22 if obj_s >= 0.4 else 0.14
 
+    inst_a, inst_b = a.instance_markers, b.instance_markers
+    instance_conflict = instance_markers_conflict(inst_a, inst_b)
+    instance_match = bool(instance_markers_shared(inst_a, inst_b))
+
     raw = (
         w.actor * actor_s
         + w.action * action_s
@@ -680,6 +801,10 @@ def score_pair(
     if action_conflict:
         raw -= 0.30
     raw -= target_penalty
+    if instance_conflict:
+        raw -= 0.45
+    elif instance_match:
+        raw += 0.08
     score = max(0.0, min(1.0, raw))
     return {
         "score": score,
@@ -691,6 +816,8 @@ def score_pair(
         "actor_conflict": actor_conflict,
         "action_conflict": action_conflict,
         "target_conflict": target_conflict,
+        "instance_conflict": instance_conflict,
+        "instance_match": instance_match,
         "time_note": time_note,
         "target_penalty": target_penalty,
     }
@@ -710,6 +837,10 @@ def rule_relation(
 
     detail = score_pair(a, b, weights=weights)
     score = float(detail["score"])
+
+    # Distinct instance markers (batch/round/measure/N) never auto SAME_EVENT.
+    if detail.get("instance_conflict"):
+        return "SAME_TOPIC_DIFFERENT_EVENT", min(score, 0.4)
 
     if detail["time_note"] == "outside_window" and detail["object"] < 0.5:
         return "SAME_TOPIC_DIFFERENT_EVENT", min(score, 0.35)
@@ -734,11 +865,20 @@ def rule_relation(
             return "SAME_TOPIC_DIFFERENT_EVENT", score
         return "UNRELATED", score
 
+    # Shared actor+action keys with weak object/summary → topic cousins, not SAME_EVENT
+    # (guards rare-earth vs chips when only a bare numeric id overlaps).
+    if detail["object"] < 0.35 and detail["summary"] < 0.45 and not detail.get("instance_match"):
+        if score >= 0.4:
+            return "SAME_TOPIC_DIFFERENT_EVENT", min(score, 0.55)
+        return "UNRELATED", score
+
     if (
         score >= SAME_THRESHOLD
         and not detail["actor_conflict"]
         and not detail["action_conflict"]
         and not detail.get("target_conflict")
+        and not detail.get("instance_conflict")
+        and (detail["object"] >= 0.35 or detail.get("instance_match"))
     ):
         return "SAME_EVENT", score
     if AMBIGUOUS_LOW <= score < AMBIGUOUS_HIGH:

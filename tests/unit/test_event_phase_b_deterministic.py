@@ -489,3 +489,153 @@ def test_normalize_text_vs_key_separation():
     # Prefer SANCTION over incidental ANNOUNCE when synonym map allows.
     key = normalize_action_key("announces sanctions")
     assert key in {"SANCTION", "ANNOUNCE", None} or key is not None
+
+
+# ---------- Spot-check follow-up: instance discrimination + NL same-instance ----------
+
+
+def test_cross_instance_batch_numbers_do_not_merge():
+    """Distinct batch/round/measure IDs must not mega-cluster when actor+action match."""
+    cards = []
+    for g in range(8):
+        cards.append(
+            FingerprintCard(
+                article_id=f"u{g}",
+                actor="United States",
+                action="announces export controls",
+                object=f"advanced chips batch {g}",
+                summary=f"US announces export controls on advanced chips batch {g}",
+                published_at=T0,
+                llm_actor_key="us",
+                llm_action_key="ANNOUNCE",
+            )
+        )
+        cards.append(
+            FingerprintCard(
+                article_id=f"w{g}",
+                actor="Washington",
+                action="unveils export restrictions",
+                object=f"advanced semiconductors batch {g}",
+                summary=f"Washington unveils export restrictions batch {g}",
+                published_at=T0 + timedelta(hours=1),
+                llm_actor_key="us",
+                llm_action_key="ANNOUNCE",
+            )
+        )
+    # Pairwise: same batch links; cross batch does not.
+    rel_same, _ = rule_relation(cards[0], cards[1])
+    rel_cross, _ = rule_relation(cards[0], cards[2])
+    assert rel_same == "SAME_EVENT"
+    assert rel_cross != "SAME_EVENT"
+    clusters = cluster_fingerprints(cards, use_llm=False)
+    sizes = sorted(len(c.article_ids) for c in clusters)
+    assert sizes == [2] * 8
+    for cl in clusters:
+        markers = {frozenset(c.instance_markers) for c in cl.cards}
+        assert len(markers) == 1
+
+
+def test_cross_instance_measure_and_visit_tokens_do_not_merge():
+    measures = [
+        FingerprintCard(
+            article_id=f"m{g}",
+            actor="China",
+            action="announces",
+            object=f"new industrial policy measure {g}",
+            summary=f"China announces new industrial policy measure {g}",
+            published_at=T0,
+            llm_actor_key="china",
+            llm_action_key="ANNOUNCE",
+        )
+        for g in (1, 36)
+    ]
+    visits = [
+        FingerprintCard(
+            article_id=f"v{g}",
+            actor="Germany",
+            action="visit",
+            object=f"beijing officials {g}",
+            summary=f"Germany visits Beijing officials {g}",
+            published_at=T0,
+            llm_actor_key="germany",
+            llm_action_key="VISIT",
+        )
+        for g in (6, 119)
+    ]
+    assert rule_relation(measures[0], measures[1])[0] != "SAME_EVENT"
+    assert rule_relation(visits[0], visits[1])[0] != "SAME_EVENT"
+    clusters = cluster_fingerprints(measures + visits, use_llm=False)
+    assert all(len(c.article_ids) == 1 for c in clusters)
+
+
+def test_nl_synonym_same_instance_links_across_wordings():
+    """Wording A/B for the same instance should co-cluster; different N must not."""
+    cards = []
+    for g in range(5):
+        cards.append(
+            FingerprintCard(
+                article_id=f"a{g}",
+                actor="Acme Trade Board",
+                action="rolled out export curbs",
+                object=f"lithography tools {g}",
+                summary=f"Acme Trade Board rolled out export curbs on lithography tools {g}",
+                published_at=T0,
+            )
+        )
+        cards.append(
+            FingerprintCard(
+                article_id=f"b{g}",
+                actor="Acme Trade Board",
+                action="introduced export restrictions",
+                object=f"lithography tools {g}",
+                summary=f"Acme Trade Board introduced export restrictions on lithography tools {g}",
+                published_at=T0 + timedelta(hours=1),
+            )
+        )
+    rel, score = rule_relation(cards[0], cards[1])
+    assert rel == "SAME_EVENT" and score >= 0.72
+    assert rule_relation(cards[0], cards[2])[0] != "SAME_EVENT"
+    clusters = cluster_fingerprints(cards, use_llm=False)
+    multi = [c for c in clusters if len(c.article_ids) >= 2]
+    assert len(multi) == 5
+    for cl in multi:
+        assert len(cl.article_ids) == 2
+        # One of each wording for the same instance.
+        assert any(aid.startswith("a") for aid in cl.article_ids)
+        assert any(aid.startswith("b") for aid in cl.article_ids)
+
+
+def test_single_digit_instance_ids_are_preserved():
+    from gni.events.fingerprint import extract_instance_markers, tokenize
+
+    assert "0" in tokenize("lithography tools 0")
+    markers = extract_instance_markers("lithography tools 0", "Acme … tools 0")
+    assert "n:0" in markers or "tool:0" in markers
+
+
+def test_same_number_different_labeled_objects_do_not_merge():
+    """batch:N must not merge with rare-earth controls:N just because N matches."""
+    a = FingerprintCard(
+        article_id="export",
+        actor="United States",
+        action="announces",
+        object="advanced chips batch 15",
+        summary="US announces export controls on advanced chips batch 15",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    b = FingerprintCard(
+        article_id="rare",
+        actor="United States",
+        action="announces",
+        object="rare earth export controls 15",
+        summary="United States announces rare earth export controls 15",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    assert "batch:15" in a.instance_markers
+    assert rule_relation(a, b)[0] != "SAME_EVENT"
+    clusters = cluster_fingerprints([a, b], use_llm=False)
+    assert all(len(c.article_ids) == 1 for c in clusters)

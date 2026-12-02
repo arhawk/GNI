@@ -11,6 +11,10 @@ from gni.events.fingerprint import (
     FingerprintCard,
     MatchWeights,
     fingerprint_hash,
+    instance_markers_compatible,
+    instance_markers_conflict,
+    instance_markers_shared,
+    rapidfuzz_ratio,
     resolve_relation,
     rule_relation,
 )
@@ -110,7 +114,9 @@ class FingerprintCluster:
 
 
 def _is_false_merge_pair(a: FingerprintCard, b: FingerprintCard) -> bool:
-    """Reject keyword/country-only false merges when explicit actor or action diverge sharply."""
+    """Reject keyword/country-only false merges and distinct-instance collisions."""
+    if instance_markers_conflict(a.instance_markers, b.instance_markers):
+        return True
     if a.actor_key and b.actor_key and a.actor_key != b.actor_key:
         toks_a = set((a.object_key or "").split())
         toks_b = set((b.object_key or "").split())
@@ -134,6 +140,8 @@ class RetrievalIndex:
     _postings: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
     _by_actor_key: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
     _by_action_key: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
+    _by_actor_text: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
+    _by_instance: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
 
     @classmethod
     def build(cls, cards: Sequence[FingerprintCard]) -> RetrievalIndex:
@@ -145,6 +153,10 @@ class RetrievalIndex:
                 idx._by_actor_key[card.actor_key].add(i)
             if card.action_key:
                 idx._by_action_key[card.action_key].add(i)
+            if card.actor_text:
+                idx._by_actor_text[card.actor_text].add(i)
+            for m in card.instance_markers:
+                idx._by_instance[m].add(i)
             for tok in card.retrieval_tokens():
                 idx._postings[tok].add(i)
         return idx
@@ -156,29 +168,69 @@ class RetrievalIndex:
         limit: int = 40,
         exclude_article_ids: set[str] | None = None,
     ) -> list[FingerprintCard]:
-        """Bounded retrieval via exact keys + normalized token overlap."""
+        """Bounded retrieval via exact keys + normalized token overlap + instance markers.
+
+        Same-instance neighbors are strongly preferred so NL synonym partners are not
+        crowded out by same-wording cross-instance clones.
+        """
         if not query.eligible_for_retrieval:
             return []
         scores: dict[int, float] = defaultdict(float)
+        q_markers = query.instance_markers
+
         if query.actor_key:
             for i in self._by_actor_key.get(query.actor_key, ()):
-                scores[i] += 3.0
+                scores[i] += 2.0
         if query.action_key:
             for i in self._by_action_key.get(query.action_key, ()):
-                scores[i] += 3.0
+                scores[i] += 2.0
+        if query.actor_text:
+            for i in self._by_actor_text.get(query.actor_text, ()):
+                scores[i] += 2.5
+        for m in q_markers:
+            # Prefer labeled instance keys (batch:N) over bare n:N.
+            boost = 6.0 if not str(m).startswith("n:") else 2.0
+            for i in self._by_instance.get(m, ()):
+                scores[i] += boost
         for tok in query.retrieval_tokens():
             for i in self._postings.get(tok, ()):
                 scores[i] += 1.0
+
+        # Soft action-phrase expansion within same-actor bucket (helps NL synonyms).
+        actor_bucket: set[int] = set()
+        if query.actor_key:
+            actor_bucket |= self._by_actor_key.get(query.actor_key, set())
+        if query.actor_text:
+            actor_bucket |= self._by_actor_text.get(query.actor_text, set())
+        for i in actor_bucket:
+            other = self.cards[i]
+            if other.article_id == query.article_id:
+                continue
+            if instance_markers_conflict(q_markers, other.instance_markers):
+                scores[i] -= 12.0
+                continue
+            shared = instance_markers_shared(q_markers, other.instance_markers)
+            if shared:
+                scores[i] += 4.0 if any(not s.startswith("n:") for s in shared) else 1.5
+            if not query.action_key or not other.action_key:
+                ar = rapidfuzz_ratio(query.action_text, other.action_text)
+                if ar >= 0.45:
+                    scores[i] += 3.0 * ar
+
         exclude = exclude_article_ids or set()
         ranked = sorted(scores.items(), key=lambda kv: -kv[1])
         out: list[FingerprintCard] = []
-        for i, _ in ranked:
+        for i, sc in ranked:
+            if sc <= 0:
+                continue
             card = self.cards[i]
             if card.article_id == query.article_id:
                 continue
             if card.article_id in exclude:
                 continue
             if not card.eligible_for_retrieval:
+                continue
+            if instance_markers_conflict(q_markers, card.instance_markers):
                 continue
             out.append(card)
             if len(out) >= limit:
@@ -204,8 +256,10 @@ def _passes_bridge_check(
     use_llm: bool,
     weights: MatchWeights | dict[str, float] | None,
 ) -> bool:
-    """Require SAME_EVENT vs representative and (when multi-member) a second member — no blind transitive merge."""
+    """Require SAME_EVENT vs representative and (when multi-member) every checked member."""
     rep = cluster.cards[0]
+    if instance_markers_conflict(card.instance_markers, rep.instance_markers):
+        return False
     rel_rep, score_rep = resolve_relation(card, rep, use_llm=use_llm, weights=weights)
     if rel_rep != "SAME_EVENT" or score_rep < 0.72:
         return False
@@ -216,6 +270,8 @@ def _passes_bridge_check(
     agreements = 1
     checked = 0
     for other in cluster.cards[1:5]:
+        if instance_markers_conflict(card.instance_markers, other.instance_markers):
+            return False
         rel_o, _ = resolve_relation(card, other, use_llm=use_llm, weights=weights)
         checked += 1
         if rel_o == "SAME_EVENT":
@@ -238,6 +294,7 @@ def cluster_fingerprints(
     - insufficient / background cards are skipped (background is contextual only).
     - partial cards are eligible for retrieval but never auto-merged into multi-card clusters.
     - complete cards may auto-merge when relation is SAME_EVENT and bridge checks pass.
+    - Same actor/action keys alone do NOT bypass retrieval; instance markers must agree.
     """
     # Stable order: complete first, then by confidence, then article id.
     ordered = sorted(
@@ -250,40 +307,53 @@ def cluster_fingerprints(
     )
     index = RetrievalIndex.build(ordered)
     clusters: list[FingerprintCluster] = []
-    # Map article_id of cluster rep → cluster list index for quick membership; we still
-    # retrieve neighbors from the full pool rather than all-pairs.
+    # article_id → cluster index for O(1) neighbor→cluster lookup
+    home: dict[str, int] = {}
+
     for card in ordered:
         if card.is_insufficient or card.is_background:
             continue
         if not card.eligible_for_auto_merge:
             # Partial: retrieval-visible singleton only — never auto-merge.
             clusters.append(FingerprintCluster(cards=[card]))
+            home[card.article_id] = len(clusters) - 1
             continue
 
         neighbors = index.retrieve(card, limit=retrieval_limit)
-        # Prefer comparing against existing cluster representatives that appear in neighbors.
         placed = False
-        neighbor_ids = {n.article_id for n in neighbors}
-        for cl in clusters:
+        # Prefer neighbors that share instance markers (same batch/round/N).
+        def _neighbor_rank(n: FingerprintCard) -> tuple[int, str]:
+            shared = instance_markers_shared(card.instance_markers, n.instance_markers)
+            labeled = 1 if any(not s.startswith("n:") for s in shared) else 0
+            any_shared = 1 if shared else 0
+            return (-labeled, -any_shared, n.article_id)
+
+        candidate_cluster_idxs: list[int] = []
+        seen_cl: set[int] = set()
+        for n in sorted(neighbors, key=_neighbor_rank):
+            ci = home.get(n.article_id)
+            if ci is None or ci in seen_cl:
+                continue
+            seen_cl.add(ci)
+            candidate_cluster_idxs.append(ci)
+
+        for ci in candidate_cluster_idxs:
+            cl = clusters[ci]
             rep = cl.cards[0]
             if not rep.eligible_for_auto_merge:
                 continue
-            # Bound comparisons: only consider clusters whose rep is a retrieved neighbor
-            # or shares an exact key with the card.
-            key_hit = bool(
-                (card.actor_key and card.actor_key == rep.actor_key)
-                or (card.action_key and card.action_key == rep.action_key)
-            )
-            if rep.article_id not in neighbor_ids and not key_hit:
+            if not instance_markers_compatible(card.instance_markers, rep.instance_markers):
                 continue
             if _is_false_merge_pair(card, rep):
                 continue
             if _passes_bridge_check(card, cl, use_llm=use_llm, weights=weights):
                 cl.cards.append(card)
+                home[card.article_id] = ci
                 placed = True
                 break
         if not placed:
             clusters.append(FingerprintCluster(cards=[card]))
+            home[card.article_id] = len(clusters) - 1
 
     clusters.sort(key=lambda c: -c.importance_score)
     return clusters
