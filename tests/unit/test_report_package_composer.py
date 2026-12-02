@@ -61,12 +61,12 @@ def test_weekly_and_monthly_unified_packages_and_markdown() -> None:
         assert "trend_line" in w["visualizations"]
         assert "stance_stacked" in w["visualizations"]
         w_md = render_report_package_markdown(w["report_package"])
-        assert "Weekly Executive Assessment" in w_md
+        assert "1. Executive Summary" in w_md
 
         m = build_monthly_report(session, month="2026-11", persist_snapshot=False)
-        assert len(m["report_package"]["sections"]) == 9
+        assert len(m["report_package"]["sections"]) == 10
         m_md = render_report_package_markdown(m["report_package"])
-        assert "Monthly Executive Assessment" in m_md
+        assert "1. Executive Strategic Assessment" in m_md
         # Monthly baseline < 6 months limitation must be stated honestly
         appendix = m["report_package"]["sections"][-1]
         assert any("6 个月" in lim or "口径" in lim for lim in appendix["limitations"])

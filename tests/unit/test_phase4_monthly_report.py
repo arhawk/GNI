@@ -36,15 +36,15 @@ def test_monthly_nine_chapters_and_markdown(db_session: Session) -> None:
     pkg = ReportPackageContract.model_validate(payload["report_package"])
     expected_ids = [ch_id for ch_id, _, _ in MONTHLY_CHAPTER_DEFS]
     assert [s.section_id for s in pkg.sections] == expected_ids
-    assert len(expected_ids) == 9
+    assert len(expected_ids) == 10
     titles = [s.title for s in pkg.sections]
-    assert titles[0].startswith("1. Monthly Executive")
-    assert titles[7].startswith("8. Outlook")
-    assert titles[8].startswith("9. Data Coverage")
+    assert titles[0].startswith("1. Executive Strategic Assessment")
+    assert titles[8].startswith("9. Next Month Watchlist")
+    assert titles[9].startswith("10. Methodology & Limitations")
 
     md = render_report_package_markdown(pkg)
-    assert "8. Outlook" in md
-    assert "9. Data Coverage & Methodology" in md
+    assert "9. Next Month Watchlist" in md
+    assert "10. Methodology & Limitations" in md
 
 
 def test_monthly_attention_extensions_and_validation(db_session: Session) -> None:

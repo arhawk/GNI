@@ -75,9 +75,10 @@ def test_daily_brief_e2e_six_chapters_snapshot_and_markdown(db_session: Session)
     md = render_report_package_markdown(pkg)
     assert "Executive Judgments" in md
     assert "1. Executive Judgment" in md
-    assert "2. Key Developments" in md
-    assert "6. Outlook & Watchlist" in md
-    assert "7. Data Coverage & Methodology" in md
+    assert "2. Key Findings" in md
+    assert "4. Major Developments" in md
+    assert "6. Watchlist" in md
+    assert "7. Methodology & Limitations" in md
 
     snap = save_report_snapshot(db_session, "daily", payload)
     assert snap.period == meta["day"]

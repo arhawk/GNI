@@ -12,36 +12,58 @@ export function ReportExportBar({
   cadence,
   period,
   selectedDate,
+  selectedMonth,
+  monthlyMode = 'calendar_month',
 }: {
   cadence: 'daily' | 'weekly' | 'monthly'
   period?: string
   selectedDate?: string
+  selectedMonth?: string
+  monthlyMode?: 'calendar_month' | 'rolling_30d'
 }) {
   const mdHref =
     cadence === 'daily'
       ? `/api/reports/daily/package?format=markdown${selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : ''}`
       : cadence === 'weekly'
         ? `/api/reports/weekly/package?format=markdown${selectedDate ? `&end=${encodeURIComponent(selectedDate)}` : ''}`
-        : `/api/reports/monthly/package?format=markdown${selectedDate ? `&end=${encodeURIComponent(selectedDate)}` : ''}`
+        : monthlyMode === 'rolling_30d' && selectedDate
+          ? `/api/reports/monthly/package?format=markdown&end=${encodeURIComponent(selectedDate)}`
+          : `/api/reports/monthly/package?format=markdown${selectedMonth ? `&month=${encodeURIComponent(selectedMonth)}` : ''}`
+
+  const handleExportPdf = () => {
+    const prevTitle = document.title
+    const suffix = period || selectedDate || selectedMonth || 'report'
+    document.title = `GNI_${cadence}_${suffix}`
+    window.print()
+    window.setTimeout(() => {
+      document.title = prevTitle
+    }, 300)
+  }
 
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span className="text-slate-500">
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '0.78rem' }}>
+      <span className="muted">
         {cadence === 'daily'
-          ? '日报模式 · 3–5 分钟快速监测'
+          ? 'Daily Intelligence Brief · 3–5 分钟快速信号发现'
           : cadence === 'weekly'
-            ? '周报模式 · 变化归因与国别对比'
-            : '月报模式 · 长期格局与结构性趋势'}
+            ? 'Weekly Research · 8–15 分钟变化归因与跨国比较'
+            : 'Monthly Strategic Review · 15–25 分钟长期结构演变'}
         {period ? ` · 周期 ${period}` : ''}
       </span>
-      <a
-        href={mdHref}
-        target="_blank"
-        rel="noreferrer"
-        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-      >
-        导出 Markdown 简报
-      </a>
+      <div className="v2-no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <a
+          href={mdHref}
+          target="_blank"
+          rel="noreferrer"
+          className="gni-btn-secondary"
+          style={{ textDecoration: 'none' }}
+        >
+          导出 Markdown 简报
+        </a>
+        <button type="button" className="gni-btn-secondary" onClick={handleExportPdf}>
+          导出 PDF
+        </button>
+      </div>
     </div>
   )
 }

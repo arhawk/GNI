@@ -1,6 +1,9 @@
 """Canonical ReportPackage Composer, Visualization Builder, Snapshot Store & Markdown Renderer.
 
-Single unified module for Daily (6ch + appendix), Weekly (8ch + appendix), and Monthly (8ch + appendix).
+Single unified module aligned with docs/product_v2/02_REPORT_SPEC.md:
+- Daily Intelligence Brief: 6 chapters + Methodology & Limitations (7 sections)
+- Weekly Research: 8 chapters + Methodology & Limitations (9 sections)
+- Monthly Strategic Review: 9 chapters + Methodology & Limitations (10 sections)
 """
 
 from __future__ import annotations
@@ -23,36 +26,37 @@ from gni.reports.narrative.evidence import curate_finding_evidence
 
 DAILY_CHAPTER_DEFS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("chapter_1_executive_judgment", "1. Executive Judgment", ("overall_situation_assessment",)),
-    ("chapter_2_key_developments", "2. Key Developments", ("event_analysis",)),
-    ("chapter_3_global_situation", "3. Global Situation", ("topic_analysis", "country_comparison")),
-    ("chapter_4_key_changes_anomalies", "4. Key Changes & Anomalies", ("change_detection_assessment", "sentiment_stance_analysis")),
-    ("chapter_5_emerging_signals", "5. Emerging Signals", ("risk_signal_assessment", "narrative_analysis")),
-    ("chapter_6_outlook_watchlist", "6. Outlook & Watchlist", ("outlook_assessment",)),
-    ("appendix", "7. Data Coverage & Methodology", ()),
+    ("chapter_2_key_findings", "2. Key Findings", ("change_detection_assessment",)),
+    ("chapter_3_reporting_overview", "3. Reporting Overview", ("topic_analysis", "country_comparison", "sentiment_stance_analysis")),
+    ("chapter_4_major_developments", "4. Major Developments", ("event_analysis",)),
+    ("chapter_5_emerging_signals", "5. Emerging Signals & Research Relevance", ("risk_signal_assessment", "narrative_analysis")),
+    ("chapter_6_watchlist", "6. Watchlist", ("outlook_assessment",)),
+    ("appendix", "7. Methodology & Limitations", ()),
 )
 
 WEEKLY_CHAPTER_DEFS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("chapter_1_weekly_executive", "1. Weekly Executive Assessment", ("overall_situation_assessment", "change_detection_assessment")),
-    ("chapter_2_major_events", "2. Major Events Review", ("event_analysis",)),
-    ("chapter_3_event_evolution", "3. Event Evolution", ()),
-    ("chapter_4_country_comparison", "4. Cross-country Comparison", ("country_comparison",)),
-    ("chapter_5_topic_narrative_trends", "5. Topic Trends", ("topic_analysis",)),
-    ("chapter_6_stance_changes", "6. Sentiment & Stance Changes", ("sentiment_stance_analysis",)),
-    ("chapter_7_emerging_risks", "7. Emerging Risks & Outlook", ("risk_signal_assessment", "outlook_assessment")),
-    ("appendix", "8. Data Coverage & Methodology", ()),
-    ("chapter_9_research_implications", "9. Research Implications", ("narrative_analysis",)),
+    ("chapter_1_executive_summary", "1. Executive Summary", ("overall_situation_assessment",)),
+    ("chapter_2_weekly_changes", "2. Weekly Changes", ("change_detection_assessment",)),
+    ("chapter_3_major_event_evolution", "3. Major Event Evolution", ("event_analysis",)),
+    ("chapter_4_country_media_framing", "4. Country & Media Framing", ("country_comparison",)),
+    ("chapter_5_topic_narrative_dynamics", "5. Topic and Narrative Dynamics", ("topic_analysis", "narrative_analysis")),
+    ("chapter_6_sentiment_stance", "6. Sentiment & Stance", ("sentiment_stance_analysis",)),
+    ("chapter_7_research_implications", "7. Research Implications", ("risk_signal_assessment",)),
+    ("chapter_8_next_week_watchlist", "8. Next Week Watchlist", ("outlook_assessment",)),
+    ("appendix", "9. Methodology & Limitations", ()),
 )
 
 MONTHLY_CHAPTER_DEFS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("chapter_1_monthly_executive", "1. Monthly Executive Assessment", ("overall_situation_assessment",)),
-    ("chapter_2_attention_landscape", "2. Global Attention Landscape", ("change_detection_assessment", "topic_analysis")),
-    ("chapter_3_event_retrospective", "3. Major Event Retrospective", ("event_analysis",)),
-    ("chapter_4_country_analysis", "4. Country-Level Analysis", ("country_comparison",)),
-    ("chapter_5_narrative_landscape", "5. Narrative Landscape", ("narrative_analysis",)),
-    ("chapter_6_stance_trends", "6. Sentiment & Stance Long-term Trends", ("sentiment_stance_analysis",)),
-    ("chapter_7_strategic_risks", "7. Emerging Risks & Strategic Signals", ("risk_signal_assessment",)),
-    ("chapter_8_strategic_outlook", "8. Outlook", ("outlook_assessment",)),
-    ("appendix", "9. Data Coverage & Methodology", ()),
+    ("chapter_1_executive_strategic_assessment", "1. Executive Strategic Assessment", ("overall_situation_assessment",)),
+    ("chapter_2_monthly_overview", "2. Monthly Overview", ("change_detection_assessment",)),
+    ("chapter_3_structural_topic_dynamics", "3. Structural Topic Dynamics", ("topic_analysis",)),
+    ("chapter_4_country_media_landscape", "4. Country & Media Landscape", ("country_comparison",)),
+    ("chapter_5_major_events_review", "5. Major Events Review", ("event_analysis",)),
+    ("chapter_6_narrative_evolution", "6. Narrative Evolution", ("narrative_analysis",)),
+    ("chapter_7_sentiment_stance_dynamics", "7. Sentiment & Stance Dynamics", ("sentiment_stance_analysis",)),
+    ("chapter_8_strategic_research_implications", "8. Strategic Research Implications", ("risk_signal_assessment",)),
+    ("chapter_9_next_month_watchlist", "9. Next Month Watchlist", ("outlook_assessment",)),
+    ("appendix", "10. Methodology & Limitations", ()),
 )
 
 _CHAPTER_DEFS_BY_TYPE = {
@@ -458,22 +462,23 @@ def build_report_package(
         return [visualizations[k] for k in keys if visualizations.get(k) is not None]
 
     chapter_viz_map: dict[str, list[dict[str, Any]]] = {
-        "chapter_2_key_developments": _viz("event_timeline"),
-        "chapter_3_global_situation": _viz("country_bar", "topic_delta"),
-        "chapter_4_key_changes_anomalies": _viz("trend_line", "stance_stacked"),
-        "chapter_1_weekly_executive": _viz("trend_line"),
-        "chapter_2_attention_landscape": _viz("trend_line", "topic_delta"),
-        "chapter_2_major_events": _viz("event_timeline"),
-        "chapter_3_event_evolution": _viz("event_timeline"),
-        "chapter_3_event_retrospective": _viz("event_timeline"),
-        "chapter_4_country_comparison": _viz("country_bar"),
-        "chapter_4_country_analysis": _viz("country_bar"),
-        "chapter_5_topic_narrative_trends": _viz("topic_delta"),
-        "chapter_6_stance_changes": _viz("stance_stacked"),
-        "chapter_6_stance_trends": _viz("stance_stacked"),
+        "chapter_3_reporting_overview": _viz("trend_line", "country_bar", "topic_delta", "stance_stacked"),
+        "chapter_4_major_developments": _viz("event_timeline"),
+        "chapter_1_executive_summary": _viz("trend_line"),
+        "chapter_2_weekly_changes": _viz("trend_line"),
+        "chapter_3_major_event_evolution": _viz("event_timeline"),
+        "chapter_4_country_media_framing": _viz("country_bar"),
+        "chapter_5_topic_narrative_dynamics": _viz("topic_delta"),
+        "chapter_6_sentiment_stance": _viz("stance_stacked"),
+        "chapter_2_monthly_overview": _viz("trend_line"),
+        "chapter_3_structural_topic_dynamics": _viz("topic_delta"),
+        "chapter_4_country_media_landscape": _viz("country_bar"),
+        "chapter_5_major_events_review": _viz("event_timeline"),
+        "chapter_7_sentiment_stance_dynamics": _viz("stance_stacked"),
     }
 
     built_sections: list[ReportSectionContract] = []
+    seen_finding_keys: set[str] = set()
     for ch_id, ch_title, task_keys in chapter_defs:
         matched_tasks = [assessments[tk] for tk in task_keys if isinstance(assessments.get(tk), dict)]
         primary = matched_tasks[0] if matched_tasks else None
@@ -481,8 +486,14 @@ def build_report_package(
         raw_findings: list[dict[str, Any]] = []
         for mt in matched_tasks:
             for f in mt.get("key_findings") or []:
-                if isinstance(f, dict):
-                    raw_findings.append(f)
+                if not isinstance(f, dict):
+                    continue
+                dedup_key = str(f.get("finding_id") or f.get("title") or f.get("conclusion") or "").strip().lower()
+                if dedup_key and dedup_key in seen_finding_keys:
+                    continue
+                if dedup_key:
+                    seen_finding_keys.add(dedup_key)
+                raw_findings.append(f)
 
         norm_findings = [
             _normalize_finding(
@@ -533,7 +544,7 @@ def build_report_package(
             limitations.append("立场比例分母仅含已分类文章（Positive/Neutral/Negative），Unclassified 独立统计并展示覆盖率。")
 
         sec_summary = str((primary or {}).get("executive_summary") or "")
-        if rt == "weekly" and ch_id == "chapter_3_event_evolution":
+        if rt == "weekly" and ch_id == "chapter_3_major_event_evolution":
             evo_lines = [
                 f"{ev.get('title') or ev.get('event_id')}：阶段 {ev.get('analysis_stage', 'Unknown')}，"
                 f"本周 {ev.get('this_week_articles', 0)} 篇 / 上周 {ev.get('prev_week_articles', 0)} 篇，"
@@ -541,8 +552,9 @@ def build_report_package(
                 for ev in (sections_raw.get("event_evolution") or [])
                 if isinstance(ev, dict)
             ]
-            sec_summary = "；".join(evo_lines[:6]) or "本周无可演化的重点事件（确定性报道增量为空）。"
-        if rt == "monthly" and ch_id == "chapter_2_attention_landscape":
+            if not sec_summary:
+                sec_summary = "；".join(evo_lines[:6]) or "本周无可演化的重点事件（确定性报道增量为空）。"
+        if rt == "monthly" and ch_id == "chapter_2_monthly_overview":
             conc = sections_raw.get("source_concentration") or {}
             new_c = sections_raw.get("new_countries") or []
             growth = summary_kpis.get("mom_growth_pct")

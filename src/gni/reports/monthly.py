@@ -28,6 +28,12 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
+from gni.reports.event_heat import (
+    SHANGHAI,
+    build_event_heat,
+    load_cached_event_titles_zh,
+    translate_event_heat_titles,
+)
 from gni.reports.validate import validate_monthly_report
 from gni.reports.window import resolve_display_event_time
 from gni.reports.weekly import (
@@ -269,6 +275,35 @@ def build_monthly_report(
             ev_time,
             [a.published_at for a in ev_articles],
         )
+        by_country_views: list[dict[str, Any]] = []
+        c_groups: dict[str, list[dict[str, Any]]] = {}
+        for er in evidence_rows:
+            ecid = er.get("country_id")
+            if ecid:
+                c_groups.setdefault(ecid, []).append(er)
+        for cid, rows_c in sorted(c_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            st_cnt = Counter(r.get("stance_label") for r in rows_c if r.get("stance_label") and r.get("stance_label") != "Unclassified")
+            dom_st = st_cnt.most_common(1)[0][0] if st_cnt else "Unclassified"
+            sample_arts = [
+                {
+                    "article_id": r.get("article_id"),
+                    "title": r.get("title"),
+                    "source_name": (sources.get(r.get("source_id") or "").name if sources.get(r.get("source_id") or "") else r.get("source_id")),
+                }
+                for r in rows_c[::-1]
+                if r.get("title")
+            ][:2]
+            by_country_views.append(
+                {
+                    "country_id": cid,
+                    "article_count": len(rows_c),
+                    "dominant_stance": dom_st,
+                    "frame": None,
+                    "sample_articles": sample_arts,
+                    "href": f"/explorer/countries?c={cid}",
+                }
+            )
+
         major.append(
             {
                 "id": eid,
@@ -291,6 +326,7 @@ def build_monthly_report(
                     "countries": sorted(countries_set),
                 },
                 "country_first_reported_at": first_by_country,
+                "by_country_views": by_country_views,
                 "evidence": evidence_rows[-10:][::-1],
                 "href": f"/events/{eid}",
             }
@@ -465,6 +501,12 @@ def build_monthly_report(
                 "outlook": "规则基线不提供预测分数；结构性展望见 LLM 战略信号与条件性展望模块。",
             },
             "major_events": major,
+            "event_heat": build_event_heat(
+                session,
+                end_date=(win_end - timedelta(seconds=1)).astimezone(SHANGHAI).date(),
+                days=30,
+                limit=8,
+            ),
             "topic_trends": topic_mom[:20],
             "cross_country_narrative": {
                 "by_country_volume": dict(by_country),
@@ -517,6 +559,13 @@ def build_monthly_report(
         )
     payload["assessments"] = orch_res.serialized_assessments()
     payload["assessments_meta"] = orch_res.assessments_meta
+    translate_event_heat_titles(
+        payload["sections"].get("event_heat"),
+        assessments=payload["assessments"],
+        cached_titles=load_cached_event_titles_zh(session, "monthly", period),
+        llm_client=llm_client,
+        allow_llm=analyze,
+    )
 
     if (payload["assessments_meta"].get("meta") or {}).get("completed_tasks", 0) > 0:
         payload["generator"] = "rule_monthly_v1+canonical_orchestrator"

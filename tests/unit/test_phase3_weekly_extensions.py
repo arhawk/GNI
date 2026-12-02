@@ -81,12 +81,13 @@ def test_weekly_package_chapters_markdown_and_validation(db_session: Session) ->
     pkg = ReportPackageContract.model_validate(payload["report_package"])
     assert [s.section_id for s in pkg.sections] == [ch_id for ch_id, _, _ in WEEKLY_CHAPTER_DEFS]
     titles = [s.title for s in pkg.sections]
-    assert titles[-1].startswith("9. Research Implications")
-    assert any(t.startswith("8. Data Coverage") for t in titles)
+    assert titles[0].startswith("1. Executive Summary")
+    assert any(t.startswith("7. Research Implications") for t in titles)
+    assert titles[-1].startswith("9. Methodology & Limitations")
 
     md = render_report_package_markdown(pkg)
-    assert "9. Research Implications" in md
-    assert "8. Data Coverage & Methodology" in md
+    assert "7. Research Implications" in md
+    assert "9. Methodology & Limitations" in md
 
     checks = {c["name"]: c["ok"] for c in payload["validation"]["checks"]}
     assert checks.get("event_stage_valid") is True

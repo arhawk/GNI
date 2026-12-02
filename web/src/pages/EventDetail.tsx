@@ -83,7 +83,7 @@ export function EventDetailPage() {
   return (
     <div className="intel-page">
       <p className="crumb" style={{ margin: 0 }}>
-        <Link to="/events">Events</Link> / {e.id}
+        <Link to="/explorer/events">Evidence Explorer · Events</Link> / {e.id}
       </p>
 
       {/* A. Event Overview */}

@@ -14,8 +14,9 @@
 }
 
 .intel-banner-warn {
-  border-color: color-mix(in srgb, #d49b38 55%, var(--line));
-  background: color-mix(in srgb, #3a2d15 55%, var(--bg-panel));
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
   font-size: 0.85rem;
 }
 
@@ -74,43 +75,46 @@
 }
 
 .intel-badge-fact {
-  border-color: #3d8f5a;
-  color: #9dceb0;
-  background: color-mix(in srgb, #1d3a28 70%, transparent);
+  border-color: var(--ok-border);
+  color: var(--ok);
+  background: var(--ok-bg);
 }
 
 .intel-badge-inference {
-  border-color: #4f7ec8;
-  color: #a9c7f5;
-  background: color-mix(in srgb, #1c2c47 70%, transparent);
+  border-color: var(--info-border);
+  color: var(--info);
+  background: var(--info-bg);
 }
 
 .intel-badge-hypothesis,
 .intel-badge-outlook {
-  border-color: #b47fd4;
-  color: #dec0f2;
-  background: color-mix(in srgb, #332040 70%, transparent);
+  border-color: var(--purple-border);
+  color: var(--purple);
+  background: var(--purple-bg);
 }
 
 .intel-badge-warn {
-  border-color: #d49b38;
-  color: #f3cf88;
-  background: color-mix(in srgb, #3d2e14 70%, transparent);
+  border-color: var(--warn-border);
+  color: var(--warn);
+  background: var(--warn-bg);
 }
 
 .intel-badge-pos {
-  border-color: #3d8f5a;
-  color: #9dceb0;
+  border-color: var(--ok-border);
+  color: var(--ok);
+  background: var(--ok-bg);
 }
 
 .intel-badge-neu {
-  border-color: #6b7688;
-  color: #cbd3df;
+  border-color: var(--line-strong);
+  color: var(--text-secondary);
+  background: var(--bg-elev);
 }
 
 .intel-badge-neg {
-  border-color: #c75353;
-  color: #f2a6a6;
+  border-color: var(--danger-border);
+  color: var(--danger);
+  background: var(--danger-bg);
 }
 
 .intel-stance-bar {

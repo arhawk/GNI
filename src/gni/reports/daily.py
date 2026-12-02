@@ -31,6 +31,7 @@ from gni.reports.risk_tagging import (
     risk_from_alert_severity,
     tag_text,
 )
+from gni.reports.event_heat import build_event_heat
 from gni.reports.validate import validate_daily_report
 
 MONITOR_DEFAULT = ["US", "RU", "DE", "IN", "AU"]
@@ -469,6 +470,12 @@ def build_daily_report(
         period_end=win_end,
         persist=False,
     )
+    v1_prev_snap = run_v1_stat_snapshots(
+        session,
+        period_start=y_start,
+        period_end=y_end,
+        persist=False,
+    )
     v1_unique_ids = set((v1_snap["by_scope"].get("global") or {}).get("article_ids") or [])
 
     day_articles = [a for a in articles if _in_range(a, win_start, win_end)]
@@ -739,14 +746,22 @@ def build_daily_report(
             if win_start <= pdt < win_end:
                 touched = True
                 break
-        if not touched and (e.get("importance_score") or 0) < 0.55:
-            continue
-        # still include high-importance even if slightly outside day (ongoing)
-        if not touched and (e.get("importance_score") or 0) < 0.75:
+        # 日报只展示当日有新增进展（事件时间/首次出现/当日发布的报道）的事件；
+        # 高重要性的延续事件不再因“重要”而跨日保留，避免旧事件在次日日报重复出现。
+        if not touched:
             continue
 
         by_country_views = []
         for cid, n in country_art_n.most_common():
+            sample_arts = [
+                {
+                    "article_id": ev_row.get("article_id"),
+                    "title": ev_row.get("title"),
+                    "source_name": ev_row.get("source_name") or ev_row.get("source_id"),
+                }
+                for ev_row in evidence
+                if ev_row.get("country_id") == cid and ev_row.get("title")
+            ][:2]
             by_country_views.append(
                 {
                     "country_id": cid,
@@ -754,7 +769,8 @@ def build_daily_report(
                     "dominant_sentiment": _dominant(country_sent.get(cid) or {}),
                     "dominant_stance": _dominant(country_stance.get(cid) or {}),
                     "frame": _dominant(country_frame.get(cid) or {}),
-                    "href": f"/countries?c={cid}",
+                    "sample_articles": sample_arts,
+                    "href": f"/explorer/countries?c={cid}",
                 }
             )
 
@@ -1361,6 +1377,7 @@ def build_daily_report(
         },
         "sections": {
             "v1_stats": v1_snap["by_scope"],
+            "v1_stats_prev": v1_prev_snap["by_scope"],
             "daily_volume_trend": daily_volume_trend,
             "change_attribution": _build_daily_change_attribution(
                 china_n=china_n,
@@ -1383,6 +1400,11 @@ def build_daily_report(
                     "stories": len(major_events),
                     "articles_analyzed": china_n,
                     "sources_cited": len(reporting_sources),
+                    "top1_source_share_pct": (
+                        round(source_counts.most_common(1)[0][1] / china_n * 100.0, 1)
+                        if china_n and source_counts
+                        else None
+                    ),
                 },
                 "comparisons": {
                     "vs_yesterday": {
@@ -1402,6 +1424,7 @@ def build_daily_report(
             },
             "overview_stats": overview_stats,
             "major_events": major_events,
+            "event_heat": build_event_heat(session, end_date=report_day, days=7, limit=8),
             "secondary_events": secondary_events,
             "orphan_headlines": orphan_headlines,
             "coverage": {

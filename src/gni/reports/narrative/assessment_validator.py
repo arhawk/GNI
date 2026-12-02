@@ -423,6 +423,7 @@ class EventInterpretation(BaseModel):
     coverage_attention_changes: str = ""
     country_followup_timing: str = ""
     country_differences: str = ""
+    country_angles: list[dict[str, str]] = Field(default_factory=list)
     media_viewpoints: list[str] = Field(default_factory=list)
     current_status: str = ""
     why_it_matters: str = ""
@@ -444,6 +445,29 @@ class EventInterpretation(BaseModel):
     @classmethod
     def _v_lists(cls, v: Any) -> list[str]:
         return _ensure_str_list(v)
+
+    @field_validator("country_angles", mode="before")
+    @classmethod
+    def _v_country_angles(cls, v: Any) -> Any:
+        # 模型可能返回 dict 列表、字符串列表或 None；统一为 {country_id, angle} 结构
+        if not v:
+            return []
+        if isinstance(v, dict):
+            v = [v]
+        if not isinstance(v, list):
+            return []
+        out: list[dict[str, str]] = []
+        for item in v:
+            if isinstance(item, str) and item.strip():
+                out.append({"country_id": "", "angle": item.strip()})
+            elif isinstance(item, dict):
+                out.append(
+                    {
+                        "country_id": str(item.get("country_id") or item.get("country") or "").strip().upper(),
+                        "angle": str(item.get("angle") or item.get("text") or "").strip(),
+                    }
+                )
+        return out
 
 
 class TopicTrendItem(BaseModel):
@@ -930,6 +954,25 @@ def _research_relevance_blob(rr: ResearchRelevance | None) -> str:
     return f"{rr.relevance_explanation} {' '.join(rr.transmission_channels)}".strip()
 
 
+_MACHINE_ID_RE = re.compile(r"[（(]\s*event\s+[0-9a-f]{6,}\s*[）)]|\bmetric:[A-Z0-9_:-]+", re.IGNORECASE)
+_NEGATIVE_DISCLAIMER_TITLE_RE = re.compile(
+    r"不构成立场转向|不宜判定立场恶化|无显著变化|样本不足|暂难(评估|判定)|难以(判定|评估)|不足以判定|不足以支撑|不宜(判定|比较|解读)|属信源集中而非立场转向"
+)
+
+
+def _sanitize_finding_prose(text: str) -> str:
+    """Strip internal machine IDs / UUIDs from human-facing finding prose."""
+    if not text:
+        return text
+    cleaned = _MACHINE_ID_RE.sub("", text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def _is_negative_disclaimer_finding(title: str) -> bool:
+    """Detect pure negative/disclaimer boilerplate that must live in uncertainties, not Key Findings."""
+    return bool(_NEGATIVE_DISCLAIMER_TITLE_RE.search(title or ""))
+
+
 def validate_task_output(
     output: NarrativeTaskOutput,
     bundle: EvidenceBundle,
@@ -967,6 +1010,26 @@ def validate_task_output(
     seen_finding_titles: set[str] = set()
     for idx, f in enumerate(out.findings):
         ctx = f"finding[{idx}]"
+        # Hard rule: strip internal machine IDs / UUIDs from human-facing prose.
+        f.title = _sanitize_finding_prose(f.title)
+        f.conclusion = _sanitize_finding_prose(f.conclusion)
+        f.reasoning = _sanitize_finding_prose(f.reasoning)
+        if f.observation and f.observation.description:
+            f.observation.description = _sanitize_finding_prose(f.observation.description)
+        if f.interpretation and f.interpretation.description:
+            f.interpretation.description = _sanitize_finding_prose(f.interpretation.description)
+
+        # Hard rule: filter pure negative/disclaimer boilerplate from Key Findings
+        # (keep at least 1 finding if all are disclaimers).
+        if _is_negative_disclaimer_finding(f.title) and len(out.findings) > 1:
+            normalization_notes.append(
+                f"{ctx}: negative/disclaimer finding '{f.title}' moved out of key findings"
+            )
+            if f.conclusion and f.conclusion not in out.uncertainties:
+                out.uncertainties.append(f.conclusion)
+            dropped_count += 1
+            continue
+
         norm_title = re.sub(r"\s+", " ", (f.title or "").strip().lower())
         if norm_title and norm_title in seen_finding_titles:
             normalization_notes.append(f"{ctx}: duplicate finding '{f.title}' deduplicated")
@@ -1098,6 +1161,7 @@ def validate_task_output(
         blob = (
             f"{ev.background} {ev.what_happened} {ev.event_actual_changes} "
             f"{ev.coverage_attention_changes} {ev.country_differences} {ev.why_it_matters} "
+            f"{' '.join(str(a.get('angle', '')) for a in ev.country_angles)} "
             f"{_research_relevance_blob(ev.research_relevance)}"
         )
         bad_nums = _find_ungrounded_numbers(blob, bundle.allowed_numbers)

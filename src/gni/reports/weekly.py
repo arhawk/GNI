@@ -23,6 +23,11 @@ from gni.metrics.definitions import (
     TAXONOMY_V1_VERSION,
 )
 from gni.metrics.service import _latest_analyses, run_v1_stat_snapshots
+from gni.reports.event_heat import (
+    build_event_heat,
+    load_cached_event_titles_zh,
+    translate_event_heat_titles,
+)
 from gni.reports.validate import EVENT_ANALYSIS_STAGES, validate_weekly_report
 from gni.reports.window import resolve_display_event_time
 
@@ -370,6 +375,37 @@ def build_weekly_report(
             ev_obj.event_time if ev_obj and ev_obj.event_time else None,
             [a.published_at for a in ev_articles],
         )
+        by_country_views: list[dict[str, Any]] = []
+        c_groups: dict[str, list[dict[str, Any]]] = {}
+        for er in evidence_rows:
+            ecid = er.get("country_id")
+            if ecid:
+                c_groups.setdefault(ecid, []).append(er)
+        for cid, rows_c in sorted(c_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            st_cnt = Counter(r.get("stance_label") for r in rows_c if r.get("stance_label") and r.get("stance_label") != "Unclassified")
+            fr_cnt = Counter(r.get("framing") for r in rows_c if r.get("framing"))
+            dom_st = st_cnt.most_common(1)[0][0] if st_cnt else "Unclassified"
+            dom_fr = fr_cnt.most_common(1)[0][0] if fr_cnt else None
+            sample_arts = [
+                {
+                    "article_id": r.get("article_id"),
+                    "title": r.get("title"),
+                    "source_name": (sources.get(r.get("source_id") or "").name if sources.get(r.get("source_id") or "") else r.get("source_id")),
+                }
+                for r in rows_c[::-1]
+                if r.get("title")
+            ][:2]
+            by_country_views.append(
+                {
+                    "country_id": cid,
+                    "article_count": len(rows_c),
+                    "dominant_stance": dom_st,
+                    "frame": dom_fr,
+                    "sample_articles": sample_arts,
+                    "href": f"/explorer/countries?c={cid}",
+                }
+            )
+
         major.append(
             {
                 "id": eid,
@@ -395,6 +431,7 @@ def build_weekly_report(
                     "countries": sorted(countries_set),
                 },
                 "country_first_reported_at": first_by_country,
+                "by_country_views": by_country_views,
                 "evidence": evidence_rows[-10:][::-1],
                 "href": f"/events/{eid}",
             }
@@ -530,6 +567,7 @@ def build_weekly_report(
                 "source_buckets": dict(by_bucket),
             },
             "major_events": major,
+            "event_heat": build_event_heat(session, end_date=week_end, days=7, limit=8),
             "event_evolution": evolution,
             "cross_country_narrative": cross,
             "topic_trends": topic_trends[:15],
@@ -581,6 +619,13 @@ def build_weekly_report(
         )
     payload["assessments"] = orch_res.serialized_assessments()
     payload["assessments_meta"] = orch_res.assessments_meta
+    translate_event_heat_titles(
+        payload["sections"].get("event_heat"),
+        assessments=payload["assessments"],
+        cached_titles=load_cached_event_titles_zh(session, "weekly", payload["period"]),
+        llm_client=llm_client,
+        allow_llm=analyze,
+    )
 
     if (payload["assessments_meta"].get("meta") or {}).get("completed_tasks", 0) > 0:
         payload["generator"] = "rule_weekly_v1+canonical_orchestrator"

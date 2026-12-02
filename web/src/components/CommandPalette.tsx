@@ -3,13 +3,17 @@ import { useNavigate } from 'react-router-dom'
 import { fetchSearch, type SearchHit } from '../api'
 
 const NAV = [
-  { label: '总览', path: '/' },
-  { label: '国家与媒体监测', path: '/countries' },
-  { label: '新闻中心', path: '/events' },
-  { label: '舆情趋势分析', path: '/trends' },
-  { label: '异常与预警', path: '/alerts' },
-  { label: '报告中心', path: '/reports' },
-  { label: '系统与数据管理', path: '/system' },
+  { label: 'Daily Brief · 每日情报简报', path: '/daily' },
+  { label: 'Periodic Research · 周报与月报', path: '/research' },
+  { label: 'Evidence Explorer · Articles', path: '/explorer/articles' },
+  { label: 'Evidence Explorer · Events', path: '/explorer/events' },
+  { label: 'Evidence Explorer · Countries', path: '/explorer/countries' },
+  { label: 'Evidence Explorer · Topics', path: '/explorer/topics' },
+  { label: 'Evidence Explorer · Narratives', path: '/explorer/narratives' },
+  { label: 'Evidence Explorer · Sentiment & Stance', path: '/explorer/stance' },
+  { label: 'Evidence Explorer · Trends', path: '/explorer/trends' },
+  { label: 'Signals & Alerts', path: '/alerts' },
+  { label: 'System Administration', path: '/system' },
 ]
 
 export function CommandPalette() {
