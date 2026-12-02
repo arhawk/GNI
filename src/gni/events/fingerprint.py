@@ -759,6 +759,363 @@ def _action_similarity(a: FingerprintCard, b: FingerprintCard) -> tuple[float, b
     return sim, False
 
 
+# ---------------------------------------------------------------------------
+# Step B — Action-level EventIdentity + positive-evidence SAME_EVENT
+# ---------------------------------------------------------------------------
+
+_GENERIC_OBJECT_TOKENS = frozenset(
+    {
+        "export",
+        "exports",
+        "import",
+        "imports",
+        "control",
+        "controls",
+        "restriction",
+        "restrictions",
+        "curb",
+        "curbs",
+        "sanction",
+        "sanctions",
+        "tariff",
+        "tariffs",
+        "measure",
+        "measures",
+        "policy",
+        "policies",
+        "rule",
+        "rules",
+        "announcement",
+        "statement",
+        "trade",
+        "market",
+        "entity",
+        "list",
+        "addition",
+        "additions",
+        "new",
+        "advanced",
+        "industrial",
+        "official",
+        "officials",
+        "visit",
+        "visits",
+    }
+)
+
+_ACTION_STAGE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("propose", re.compile(r"\b(propos\w*|consider\w*|plan(?:s|ned|ning)?|draft\w*)\b", re.I)),
+    (
+        "announce",
+        re.compile(
+            r"\b(announc\w*|unveil\w*|declar\w*|introduc\w*|roll(?:ed|ing)?\s+out)\b",
+            re.I,
+        ),
+    ),
+    ("sign", re.compile(r"\b(sign(?:s|ed|ing)?|approv\w*)\b", re.I)),
+    (
+        "implement",
+        re.compile(r"\b(implement\w*|enforc\w*|execut\w*|enter(?:s|ed)?\s+into\s+force)\b", re.I),
+    ),
+    ("revoke", re.compile(r"\b(revok\w*|lift\w*|eas(?:e|ed|ing)|repeal\w*|withdraw\w*)\b", re.I)),
+]
+
+_INSTRUMENT_RE = re.compile(
+    r"\b("
+    r"executive\s+order|eo|public\s+law|p\.?l\.?|h\.?\s*r\.?|s\.|"
+    r"bill|act|regulation|directive|decree|notice|circular"
+    r")\s*[#:]?\s*([A-Za-z0-9][\w\-./]*)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class EventIdentity:
+    """Match-time action-instance identity (no DB schema change)."""
+
+    actor: str | None = None
+    action: str | None = None
+    object: str | None = None
+    target: str | None = None
+    event_time: datetime | None = None
+    event_type: str | None = None
+    location: str | None = None
+    qualifiers: dict[str, Any] = field(default_factory=dict)
+    instrument: str | None = None
+    reference_ids: list[str] = field(default_factory=list)
+    identity_evidence: list[str] = field(default_factory=list)
+    completeness: str = "insufficient"
+    action_stage: str | None = None
+    instance_markers: frozenset[str] = field(default_factory=frozenset)
+
+    def missing_identity_fields(self) -> list[str]:
+        missing: list[str] = []
+        if not (self.actor or "").strip():
+            missing.append("actor")
+        if not (self.action or "").strip():
+            missing.append("action")
+        if not (self.object or self.target or "").strip():
+            missing.append("object")
+        if self.event_time is None:
+            missing.append("event_time")
+        if not self.instrument and not self.reference_ids:
+            missing.append("instrument")
+            missing.append("reference_ids")
+        return missing
+
+
+def infer_action_stage(action: str | None, summary: str | None = None) -> str | None:
+    """Coarse action-stage label for conflict checks (propose/announce/sign/implement/revoke)."""
+    blob = f"{action or ''} {summary or ''}".strip()
+    if not blob:
+        return None
+    for stage, pat in _ACTION_STAGE_PATTERNS:
+        if pat.search(blob):
+            return stage
+    return None
+
+
+def _normalize_ref_token(raw: str) -> str:
+    s = _strip_punct_ws(raw).lower()
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def extract_instruments_and_refs(
+    *,
+    instrument: str | None = None,
+    reference_ids: Sequence[str] | None = None,
+    evidence: dict[str, Any] | None = None,
+    qualifiers: dict[str, Any] | None = None,
+    texts: Sequence[str | None] = (),
+) -> tuple[str | None, list[str]]:
+    """Collect instrument / reference anchors from explicit fields and light text patterns."""
+    refs: list[str] = []
+    inst = (instrument or "").strip() or None
+    ev = evidence or {}
+    qu = qualifiers or {}
+
+    for key in ("instrument", "policy_instrument", "official_instrument"):
+        val = ev.get(key) or qu.get(key)
+        if isinstance(val, str) and val.strip():
+            inst = inst or val.strip()
+            refs.append(_normalize_ref_token(val))
+
+    raw_refs = reference_ids or ev.get("reference_ids") or qu.get("reference_ids") or []
+    if isinstance(raw_refs, str):
+        raw_refs = [raw_refs]
+    for r in list(raw_refs) + list(ev.get("event_evidence_refs") or []):
+        if isinstance(r, str) and r.strip():
+            refs.append(_normalize_ref_token(r))
+
+    for raw in texts:
+        if not raw:
+            continue
+        for m in _INSTRUMENT_RE.finditer(str(raw)):
+            label = _normalize_ref_token(m.group(0))
+            refs.append(label)
+            if not inst:
+                inst = m.group(0).strip()
+
+    # Dedup preserving order.
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for r in refs:
+        if r and r not in seen:
+            seen.add(r)
+            uniq.append(r)
+    return inst, uniq
+
+
+def build_event_identity(card: FingerprintCard) -> EventIdentity:
+    """Derive match-time EventIdentity from an existing FingerprintCard."""
+    inst, refs = extract_instruments_and_refs(
+        instrument=(card.qualifiers or {}).get("instrument")
+        if isinstance(card.qualifiers, dict)
+        else None,
+        evidence=card.evidence if isinstance(card.evidence, dict) else None,
+        qualifiers=card.qualifiers if isinstance(card.qualifiers, dict) else None,
+        texts=(card.object, card.target, card.summary, card.action),
+    )
+    markers = card.instance_markers
+    evidence_tags: list[str] = []
+    if markers:
+        evidence_tags.append("instance_markers")
+    if inst or refs:
+        evidence_tags.append("instrument_or_reference")
+    if card.event_time is not None:
+        evidence_tags.append("event_time")
+    if card.object_text or card.target:
+        evidence_tags.append("object_or_target")
+    return EventIdentity(
+        actor=card.actor_text or card.actor,
+        action=card.action_text or card.action,
+        object=card.object_text or card.object,
+        target=normalize_object_text(card.target) if card.target else card.target,
+        event_time=card.event_time,
+        event_type=card.event_type,
+        location=card.location_label,
+        qualifiers=dict(card.qualifiers or {}),
+        instrument=inst,
+        reference_ids=refs,
+        identity_evidence=evidence_tags,
+        completeness=card.completeness,
+        action_stage=infer_action_stage(card.action, card.summary),
+        instance_markers=markers,
+    )
+
+
+def _specific_object_tokens(*texts: str | None) -> set[str]:
+    toks: set[str] = set()
+    for t in texts:
+        for tok in tokenize(t):
+            if tok.isdigit() or tok in _GENERIC_OBJECT_TOKENS:
+                continue
+            toks.add(tok)
+    return toks
+
+
+def detect_explicit_instance_conflicts(
+    a: FingerprintCard,
+    b: FingerprintCard,
+    *,
+    detail: dict[str, Any] | None = None,
+    id_a: EventIdentity | None = None,
+    id_b: EventIdentity | None = None,
+) -> list[str]:
+    """Hard identity conflicts. Missing fields are never treated as conflicts."""
+    detail = detail or score_pair(a, b)
+    id_a = id_a or build_event_identity(a)
+    id_b = id_b or build_event_identity(b)
+    conflicts: list[str] = []
+
+    if detail.get("instance_conflict"):
+        conflicts.append("different_instance_markers")
+    if detail.get("actor_conflict"):
+        conflicts.append("different_actor")
+    if detail.get("action_conflict"):
+        conflicts.append("different_action")
+    if detail.get("target_conflict"):
+        conflicts.append("different_target")
+
+    # Distinct instruments / official references when both sides have them.
+    refs_a, refs_b = set(id_a.reference_ids), set(id_b.reference_ids)
+    if id_a.instrument and id_b.instrument:
+        if _normalize_ref_token(id_a.instrument) != _normalize_ref_token(id_b.instrument):
+            conflicts.append("different_policy_instrument")
+    elif refs_a and refs_b and refs_a.isdisjoint(refs_b):
+        # Only when both have refs and none overlap.
+        conflicts.append("different_official_reference")
+
+    # Action-stage conflict (e.g. propose vs implement) when both detected and disagree.
+    if id_a.action_stage and id_b.action_stage and id_a.action_stage != id_b.action_stage:
+        conflicts.append("different_action_stage")
+
+    # True event_time conflict (never published_at): both present and outside window.
+    if a.event_time is not None and b.event_time is not None and detail.get("time_note") == "outside_window":
+        conflicts.append("different_event_time")
+
+    # Distinct concrete objects with only weak overlap (when both sides have specific tokens).
+    spec_a = _specific_object_tokens(a.object, a.target)
+    spec_b = _specific_object_tokens(b.object, b.target)
+    if (
+        spec_a
+        and spec_b
+        and spec_a.isdisjoint(spec_b)
+        and float(detail.get("object") or 0.0) < 0.35
+        and not detail.get("instance_match")
+    ):
+        conflicts.append("different_object_instance")
+
+    # Dedup preserve order.
+    out: list[str] = []
+    seen: set[str] = set()
+    for c in conflicts:
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
+
+
+def has_positive_same_action_instance_evidence(
+    a: FingerprintCard,
+    b: FingerprintCard,
+    *,
+    detail: dict[str, Any] | None = None,
+    id_a: EventIdentity | None = None,
+    id_b: EventIdentity | None = None,
+) -> tuple[bool, list[str]]:
+    """Positive identity anchors required for automatic SAME_EVENT.
+
+    Retrieval/similarity scores alone are never sufficient.
+    """
+    detail = detail or score_pair(a, b)
+    id_a = id_a or build_event_identity(a)
+    id_b = id_b or build_event_identity(b)
+    evidence: list[str] = []
+
+    if detail.get("actor_conflict") or detail.get("action_conflict"):
+        return False, evidence
+    # Distinct action stages are different concrete actions even with similar objects.
+    if id_a.action_stage and id_b.action_stage and id_a.action_stage != id_b.action_stage:
+        return False, evidence
+
+    shared = instance_markers_shared(a.instance_markers, b.instance_markers)
+    labeled_shared = {m for m in shared if not str(m).startswith("n:")}
+    if labeled_shared:
+        evidence.append("shared_instance_marker")
+
+    refs_a, refs_b = set(id_a.reference_ids), set(id_b.reference_ids)
+    shared_refs = refs_a & refs_b
+    if shared_refs:
+        evidence.append("same_official_reference")
+    elif (
+        id_a.instrument
+        and id_b.instrument
+        and _normalize_ref_token(id_a.instrument) == _normalize_ref_token(id_b.instrument)
+    ):
+        evidence.append("same_policy_instrument")
+
+    bare_shared = {m for m in shared if str(m).startswith("n:")}
+    if bare_shared and float(detail.get("object") or 0.0) >= 0.55:
+        evidence.append("shared_numeric_instance")
+
+    # Concrete aligned object/target identity (marker-less paraphrase path).
+    spec_a = _specific_object_tokens(a.object, a.target)
+    spec_b = _specific_object_tokens(b.object, b.target)
+    obj_s = float(detail.get("object") or 0.0)
+    action_s = float(detail.get("action") or 0.0)
+    obj_rf = rapidfuzz_ratio(
+        " ".join(x for x in [a.object_text, normalize_object_text(a.target)] if x),
+        " ".join(x for x in [b.object_text, normalize_object_text(b.target)] if x),
+    )
+    concrete_ok = bool(spec_a) and bool(spec_b) and (
+        not spec_a.isdisjoint(spec_b) or obj_s >= 0.7 or obj_rf >= 0.8
+    )
+    # Near-identical objects can tolerate softer action paraphrase (no hard action conflict).
+    action_ok = action_s >= 0.45 or (obj_s >= 0.85 and action_s >= 0.30)
+    if (
+        concrete_ok
+        and obj_s >= 0.35
+        and action_ok
+        and not detail.get("target_conflict")
+        and not detail.get("instance_conflict")
+    ):
+        evidence.append("same_concrete_object_identity")
+
+    # Same true event_time day + concrete object strengthens instance claim.
+    if (
+        a.event_time is not None
+        and b.event_time is not None
+        and detail.get("time_note") != "outside_window"
+        and obj_s >= 0.55
+        and concrete_ok
+    ):
+        evidence.append("aligned_event_time_and_object")
+
+    return bool(evidence), evidence
+
+
 def score_pair(
     a: FingerprintCard,
     b: FingerprintCard,
@@ -823,71 +1180,165 @@ def score_pair(
     }
 
 
+def explain_relation(
+    a: FingerprintCard,
+    b: FingerprintCard,
+    *,
+    weights: MatchWeights | dict[str, float] | None = None,
+    candidate_retrieval_reasons: list[str] | None = None,
+) -> dict[str, Any]:
+    """Full identity-aware pairwise decision with diagnostics (Step B/D).
+
+    Retrieval similarity is recorded separately and never alone triggers SAME_EVENT.
+    """
+    if a.is_insufficient or b.is_insufficient:
+        return {
+            "decision": "INSUFFICIENT",
+            "confidence": 0.1,
+            "positive_evidence": [],
+            "conflicts": [],
+            "missing_identity_fields": sorted(
+                set(build_event_identity(a).missing_identity_fields())
+                | set(build_event_identity(b).missing_identity_fields())
+            ),
+            "decision_basis": "insufficient_card_completeness",
+            "candidate_retrieval_reasons": list(candidate_retrieval_reasons or []),
+            "score_components": {},
+        }
+    if a.is_background or b.is_background:
+        return {
+            "decision": "UNRELATED",
+            "confidence": 0.05,
+            "positive_evidence": [],
+            "conflicts": ["background_reference"],
+            "missing_identity_fields": [],
+            "decision_basis": "background_reference",
+            "candidate_retrieval_reasons": list(candidate_retrieval_reasons or []),
+            "score_components": {},
+        }
+
+    detail = score_pair(a, b, weights=weights)
+    score = float(detail["score"])
+    id_a = build_event_identity(a)
+    id_b = build_event_identity(b)
+    conflicts = detect_explicit_instance_conflicts(a, b, detail=detail, id_a=id_a, id_b=id_b)
+    missing = sorted(set(id_a.missing_identity_fields()) | set(id_b.missing_identity_fields()))
+    positive_ok, positive = has_positive_same_action_instance_evidence(
+        a, b, detail=detail, id_a=id_a, id_b=id_b
+    )
+
+    decision: Relation
+    basis: str
+
+    # 1) Hard conflicts first.
+    if "different_instance_markers" in conflicts:
+        decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "distinct_instance_markers"
+        score = min(score, 0.4)
+    elif "different_action_stage" in conflicts:
+        decision, basis = "RELATED_SUB_EVENT", "independent_action_stages"
+        score = min(score, 0.65)
+    elif "different_policy_instrument" in conflicts or "different_official_reference" in conflicts:
+        decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "distinct_action_instruments"
+        score = min(score, 0.45)
+    elif "different_event_time" in conflicts and float(detail.get("object") or 0) < 0.7:
+        decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "distinct_event_time"
+        score = min(score, 0.35)
+    elif "different_actor" in conflicts:
+        if float(detail.get("object") or 0) >= 0.4:
+            decision, basis = "RELATED_SUB_EVENT", "different_actor_related_object"
+        else:
+            decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "different_actor"
+            score = max(0.2, min(score, 0.4))
+    elif "different_action" in conflicts and float(detail.get("object") or 0) < 0.55:
+        decision, basis = "UNRELATED", "different_action"
+        score = max(0.1, min(score, 0.35))
+    elif "different_target" in conflicts or "different_object_instance" in conflicts:
+        if score >= 0.45:
+            decision, basis = "RELATED_SUB_EVENT", "different_target_or_object"
+            score = min(score, 0.65)
+        else:
+            decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "different_target_or_object"
+    elif conflicts:
+        decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "explicit_instance_conflict"
+        score = min(score, 0.45)
+    # 2) Positive identity evidence required for SAME_EVENT.
+    elif (
+        positive_ok
+        and score >= SAME_THRESHOLD
+        and not detail.get("actor_conflict")
+        and not detail.get("action_conflict")
+        and not detail.get("target_conflict")
+        and not detail.get("instance_conflict")
+    ):
+        decision, basis = "SAME_EVENT", "positive_action_instance_evidence"
+    # 3) Thin / incomplete identity → unresolved rather than guess-merge.
+    elif score >= AMBIGUOUS_LOW and not positive_ok:
+        decision, basis = "INSUFFICIENT", "no_positive_instance_identity_evidence"
+    elif detail["action"] < 0.45 and detail["object"] < 0.35:
+        if detail["summary"] >= 0.4:
+            decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "topic_only_similarity"
+        else:
+            decision, basis = "UNRELATED", "weak_action_object"
+    elif detail["object"] < 0.35 and detail["summary"] < 0.45 and not detail.get("instance_match"):
+        if score >= 0.4:
+            decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "weak_object_without_instance"
+            score = min(score, 0.55)
+        else:
+            decision, basis = "UNRELATED", "weak_object_without_instance"
+    elif AMBIGUOUS_LOW <= score < AMBIGUOUS_HIGH:
+        decision, basis = "INSUFFICIENT", "ambiguous_score_band"
+    elif detail["object"] >= 0.25 and score >= 0.4:
+        decision, basis = "RELATED_SUB_EVENT", "related_without_same_instance_proof"
+    elif score >= 0.3:
+        decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "topic_similarity_fallback"
+    else:
+        decision, basis = "UNRELATED", "low_score"
+
+    return {
+        "decision": decision,
+        "confidence": round(score, 6),
+        "positive_evidence": positive,
+        "conflicts": conflicts,
+        "missing_identity_fields": missing,
+        "decision_basis": basis,
+        "candidate_retrieval_reasons": list(candidate_retrieval_reasons or []),
+        "score_components": {
+            "score": score,
+            "actor": detail.get("actor"),
+            "action": detail.get("action"),
+            "object": detail.get("object"),
+            "time": detail.get("time"),
+            "summary": detail.get("summary"),
+            "time_note": detail.get("time_note"),
+            "instance_match": detail.get("instance_match"),
+            "instance_conflict": detail.get("instance_conflict"),
+        },
+        "identities": {
+            "a": {
+                "instrument": id_a.instrument,
+                "reference_ids": id_a.reference_ids,
+                "action_stage": id_a.action_stage,
+                "markers": sorted(id_a.instance_markers),
+            },
+            "b": {
+                "instrument": id_b.instrument,
+                "reference_ids": id_b.reference_ids,
+                "action_stage": id_b.action_stage,
+                "markers": sorted(id_b.instance_markers),
+            },
+        },
+    }
+
+
 def rule_relation(
     a: FingerprintCard,
     b: FingerprintCard,
     *,
     weights: MatchWeights | dict[str, float] | None = None,
 ) -> tuple[Relation, float]:
-    """Score two fingerprint cards with graded completeness (no key hard-gate)."""
-    if a.is_insufficient or b.is_insufficient:
-        return "INSUFFICIENT", 0.1
-    if a.is_background or b.is_background:
-        return "UNRELATED", 0.05
-
-    detail = score_pair(a, b, weights=weights)
-    score = float(detail["score"])
-
-    # Distinct instance markers (batch/round/measure/N) never auto SAME_EVENT.
-    if detail.get("instance_conflict"):
-        return "SAME_TOPIC_DIFFERENT_EVENT", min(score, 0.4)
-
-    if detail["time_note"] == "outside_window" and detail["object"] < 0.5:
-        return "SAME_TOPIC_DIFFERENT_EVENT", min(score, 0.35)
-
-    if detail["actor_conflict"] and detail["object"] < 0.5:
-        if detail["object"] >= 0.4:
-            return "RELATED_SUB_EVENT", max(0.3, score)
-        return "SAME_TOPIC_DIFFERENT_EVENT", max(0.2, min(score, 0.4))
-
-    if detail["action_conflict"] and detail["object"] < 0.55:
-        return "UNRELATED", max(0.1, min(score, 0.35))
-
-    if detail.get("target_conflict"):
-        # Different concrete targets/scopes → related/topic at best, never auto SAME_EVENT.
-        if score >= 0.45:
-            return "RELATED_SUB_EVENT", min(score, 0.65)
-        return "SAME_TOPIC_DIFFERENT_EVENT", score
-
-    # Broad topic alone (weak object/action) must not become SAME_EVENT
-    if detail["action"] < 0.45 and detail["object"] < 0.35:
-        if detail["summary"] >= 0.4:
-            return "SAME_TOPIC_DIFFERENT_EVENT", score
-        return "UNRELATED", score
-
-    # Shared actor+action keys with weak object/summary → topic cousins, not SAME_EVENT
-    # (guards rare-earth vs chips when only a bare numeric id overlaps).
-    if detail["object"] < 0.35 and detail["summary"] < 0.45 and not detail.get("instance_match"):
-        if score >= 0.4:
-            return "SAME_TOPIC_DIFFERENT_EVENT", min(score, 0.55)
-        return "UNRELATED", score
-
-    if (
-        score >= SAME_THRESHOLD
-        and not detail["actor_conflict"]
-        and not detail["action_conflict"]
-        and not detail.get("target_conflict")
-        and not detail.get("instance_conflict")
-        and (detail["object"] >= 0.35 or detail.get("instance_match"))
-    ):
-        return "SAME_EVENT", score
-    if AMBIGUOUS_LOW <= score < AMBIGUOUS_HIGH:
-        return "INSUFFICIENT", score
-    if detail["object"] >= 0.25 and score >= 0.4:
-        return "RELATED_SUB_EVENT", score
-    if score >= 0.3:
-        return "SAME_TOPIC_DIFFERENT_EVENT", score
-    return "UNRELATED", score
+    """Identity-aware pairwise relation (positive evidence required for SAME_EVENT)."""
+    explained = explain_relation(a, b, weights=weights)
+    return str(explained["decision"]), float(explained["confidence"])
 
 
 def llm_relation_judge(a: FingerprintCard, b: FingerprintCard) -> Relation | None:

@@ -26,7 +26,7 @@ from gni.events.extract import (
 )
 from gni.events.fingerprint import FingerprintCard, rule_relation
 from gni.events.llm_usage import get_usage, reset_usage
-from gni.events.match import FingerprintCluster, cluster_fingerprints
+from gni.events.match import FingerprintCluster, cluster_fingerprints, pairwise_relations
 from gni.infrastructure.models import (
     Article,
     ArticleAnalysis,
@@ -915,9 +915,34 @@ def run_dry_run_evaluation(
     det_clusters = cluster_fingerprints(cards, use_llm=False)
     # Only auto-merge-eligible multi/singleton complete clusters count as proposed links.
     proposed_clusters = [
-        c for c in det_clusters if c.cards and c.cards[0].eligible_for_auto_merge
+        c for c in det_clusters if c.cards and c.representative.eligible_for_auto_merge
     ]
     proposed_pairs = clusters_to_pairs(proposed_clusters)
+    # Step D diagnostics: pairwise decisions with positive_evidence / conflicts / basis.
+    pair_diagnostics = pairwise_relations(cards, use_llm=False)
+    decision_rows = [
+        {
+            "a": row["a"],
+            "b": row["b"],
+            "decision": row["relation"],
+            "confidence": row["score"],
+            "positive_evidence": row.get("positive_evidence") or [],
+            "conflicts": row.get("conflicts") or [],
+            "missing_identity_fields": row.get("missing_identity_fields") or [],
+            "decision_basis": row.get("decision_basis"),
+            "candidate_retrieval_reasons": row.get("candidate_retrieval_reasons") or [],
+        }
+        for row in pair_diagnostics
+    ]
+    same_event_diags = [r for r in decision_rows if r["decision"] == "SAME_EVENT"]
+    rejected_diags = [
+        r for r in decision_rows if r["decision"] not in {"SAME_EVENT"} and r.get("conflicts")
+    ]
+    insufficient_diags = [r for r in decision_rows if r["decision"] == "INSUFFICIENT"]
+    split_proposals = []
+    for cl in proposed_clusters:
+        for sp in cl.split_proposals:
+            split_proposals.append({"cluster_rep": cl.representative.article_id, **sp})
 
     baseline_for_diff = baseline if baseline else legacy_pairs
     new_links = sorted(proposed_pairs - baseline_for_diff)
@@ -1029,6 +1054,19 @@ def run_dry_run_evaluation(
         "examples": {
             "false_merges": false_merge_examples,
             "false_splits": false_split_examples,
+        },
+        "diagnostics": {
+            "match_version": "action_level_identity_v1",
+            "pairwise_decision_count": len(decision_rows),
+            "same_event_decisions": len(same_event_diags),
+            "insufficient_decisions": len(insufficient_diags),
+            "conflict_rejections": len(rejected_diags),
+            "split_proposals_count": len(split_proposals),
+            "same_event_sample": same_event_diags[:50],
+            "insufficient_sample": insufficient_diags[:50],
+            "conflict_rejection_sample": rejected_diags[:50],
+            "split_proposals": split_proposals[:50],
+            "cluster_conflict_notes": sum(len(c.conflict_notes) for c in proposed_clusters),
         },
         "llm_usage": usage,
         "go_no_go_hints": {
@@ -1163,5 +1201,50 @@ def export_evaluation_report(
             w.writerow(["sample_article_count", (report.get("sample") or {}).get("article_count")])
             w.writerow(["source", report.get("source")])
             w.writerow(["llm_calls", (report.get("llm_usage") or {}).get("llm_calls")])
+            diag = report.get("diagnostics") or {}
+            w.writerow(["pairwise_decision_count", diag.get("pairwise_decision_count")])
+            w.writerow(["same_event_decisions", diag.get("same_event_decisions")])
+            w.writerow(["insufficient_decisions", diag.get("insufficient_decisions")])
+            w.writerow(["conflict_rejections", diag.get("conflict_rejections")])
+            w.writerow(["split_proposals_count", diag.get("split_proposals_count")])
+        # Companion decisions CSV for Step D auditability.
+        decisions_path = csv_path.with_name(csv_path.stem + ".decisions.csv")
+        with decisions_path.open("w", encoding="utf-8", newline="") as df:
+            dw = csv.DictWriter(
+                df,
+                fieldnames=[
+                    "a",
+                    "b",
+                    "decision",
+                    "confidence",
+                    "positive_evidence",
+                    "conflicts",
+                    "missing_identity_fields",
+                    "decision_basis",
+                    "candidate_retrieval_reasons",
+                ],
+            )
+            dw.writeheader()
+            for row in (diag.get("same_event_sample") or []) + (
+                diag.get("insufficient_sample") or []
+            ) + (diag.get("conflict_rejection_sample") or []):
+                dw.writerow(
+                    {
+                        "a": row.get("a"),
+                        "b": row.get("b"),
+                        "decision": row.get("decision"),
+                        "confidence": row.get("confidence"),
+                        "positive_evidence": "|".join(row.get("positive_evidence") or []),
+                        "conflicts": "|".join(row.get("conflicts") or []),
+                        "missing_identity_fields": "|".join(
+                            row.get("missing_identity_fields") or []
+                        ),
+                        "decision_basis": row.get("decision_basis"),
+                        "candidate_retrieval_reasons": "|".join(
+                            row.get("candidate_retrieval_reasons") or []
+                        ),
+                    }
+                )
         paths["csv"] = str(csv_path)
+        paths["decisions_csv"] = str(decisions_path)
     return paths

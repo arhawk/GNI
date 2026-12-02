@@ -15,6 +15,8 @@ from gni.events.extract import (
 )
 from gni.events.fingerprint import (
     FingerprintCard,
+    build_event_identity,
+    explain_relation,
     normalize_action_key,
     normalize_action_text,
     normalize_actor_key,
@@ -639,3 +641,262 @@ def test_same_number_different_labeled_objects_do_not_merge():
     assert rule_relation(a, b)[0] != "SAME_EVENT"
     clusters = cluster_fingerprints([a, b], use_llm=False)
     assert all(len(c.article_ids) == 1 for c in clusters)
+
+
+# ---------- Step B/C/D: action-level identity, clustering, diagnostics ----------
+
+
+def test_step_b_generic_actor_action_object_without_anchors_is_insufficient():
+    """Same actor/action/generic object without positive anchors must not auto SAME_EVENT."""
+    a = FingerprintCard(
+        article_id="g1",
+        actor="United States",
+        action="announces",
+        object="export controls",
+        summary="US announces export controls",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    b = FingerprintCard(
+        article_id="g2",
+        actor="United States",
+        action="announces",
+        object="export controls",
+        summary="United States announces export controls",
+        published_at=T0 + timedelta(hours=2),
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    explained = explain_relation(a, b)
+    assert explained["decision"] != "SAME_EVENT"
+    assert explained["decision"] == "INSUFFICIENT"
+    assert explained["decision_basis"] == "no_positive_instance_identity_evidence"
+    assert explained["positive_evidence"] == []
+    clusters = cluster_fingerprints([a, b], use_llm=False)
+    assert all(len(c.article_ids) == 1 for c in clusters)
+
+
+def test_step_b_different_instruments_do_not_merge():
+    a = FingerprintCard(
+        article_id="i1",
+        actor="United States",
+        action="announces",
+        object="chip export controls",
+        summary="US announces EO 14001 chip export controls",
+        published_at=T0,
+        qualifiers={"instrument": "EO 14001"},
+        evidence={"instrument": "EO 14001"},
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    b = FingerprintCard(
+        article_id="i2",
+        actor="United States",
+        action="announces",
+        object="chip export controls",
+        summary="US announces EO 14099 chip export controls",
+        published_at=T0,
+        qualifiers={"instrument": "EO 14099"},
+        evidence={"instrument": "EO 14099"},
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    explained = explain_relation(a, b)
+    assert explained["decision"] != "SAME_EVENT"
+    assert "different_policy_instrument" in explained["conflicts"]
+
+
+def test_step_b_shared_reference_can_same_event():
+    a = FingerprintCard(
+        article_id="r1",
+        actor="United States",
+        action="announces",
+        object="chip export controls",
+        summary="US announces export controls under EO 14100",
+        published_at=T0,
+        qualifiers={"instrument": "EO 14100", "reference_ids": ["eo-14100"]},
+        evidence={"instrument": "EO 14100", "reference_ids": ["eo-14100"]},
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    b = FingerprintCard(
+        article_id="r2",
+        actor="Washington",
+        action="unveils",
+        object="semiconductor export restrictions",
+        summary="Washington unveils semiconductor export restrictions EO 14100",
+        published_at=T0 + timedelta(hours=4),
+        qualifiers={"instrument": "EO 14100", "reference_ids": ["eo-14100"]},
+        evidence={"instrument": "EO 14100", "reference_ids": ["eo-14100"]},
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    explained = explain_relation(a, b)
+    assert explained["decision"] == "SAME_EVENT"
+    assert "same_official_reference" in explained["positive_evidence"] or (
+        "same_policy_instrument" in explained["positive_evidence"]
+    )
+
+
+def test_step_b_propose_vs_implement_are_related_not_same():
+    a = FingerprintCard(
+        article_id="s1",
+        actor="United States",
+        action="proposes export controls",
+        object="advanced lithography tools",
+        summary="US proposes export controls on advanced lithography tools",
+        published_at=T0,
+    )
+    b = FingerprintCard(
+        article_id="s2",
+        actor="United States",
+        action="implements export controls",
+        object="advanced lithography tools",
+        summary="US implements export controls on advanced lithography tools",
+        published_at=T0,
+    )
+    explained = explain_relation(a, b)
+    assert explained["decision"] == "RELATED_SUB_EVENT"
+    assert "different_action_stage" in explained["conflicts"]
+    assert build_event_identity(a).action_stage == "propose"
+    assert build_event_identity(b).action_stage == "implement"
+
+
+def test_step_c_broad_middle_card_cannot_bridge_distinct_instances():
+    """A~B and B~C style bridge must not merge distinct concrete instances."""
+    left = FingerprintCard(
+        article_id="left",
+        actor="United States",
+        action="announces tariffs",
+        object="electric vehicles from china batch 1",
+        summary="US announces tariffs on electric vehicles from china batch 1",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    middle = FingerprintCard(
+        article_id="mid",
+        actor="United States",
+        action="announces",
+        object="trade measures",
+        summary="US announces trade measures",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+        confidence=0.4,
+    )
+    right = FingerprintCard(
+        article_id="right",
+        actor="United States",
+        action="announces export controls",
+        object="semiconductors to china batch 2",
+        summary="US announces export controls on semiconductors to china batch 2",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    clusters = cluster_fingerprints([left, middle, right], use_llm=False)
+    # Distinct batch instances must remain separate; middle must not glue them.
+    multi = [c for c in clusters if len(c.article_ids) >= 2]
+    assert not any({"left", "right"}.issubset(set(c.article_ids)) for c in multi)
+
+
+def test_step_c_locked_event_does_not_gain_auto_links(db):
+    with session_scope() as session:
+        _seed_source(session)
+        a1 = _add_article(session, title="China announces export rules A")
+        a2 = _add_article(session, title="China announces export rules B")
+        session.flush()
+        c1 = FingerprintCard(
+            article_id=a1,
+            actor="China",
+            action="announces",
+            object="lithography export rules",
+            summary="China announces lithography export rules",
+            published_at=T0,
+            confidence=0.9,
+        )
+        eid, _ = _persist_fingerprint_cluster(session, FingerprintCluster(cards=[c1]))
+        session.flush()
+        lock_event(session, eid)
+        session.flush()
+        # Attempt to attach another article via rebuild persist path.
+        c2 = FingerprintCard(
+            article_id=a2,
+            actor="China",
+            action="announces",
+            object="lithography export rules",
+            summary="China announces lithography export rules",
+            published_at=T0,
+            confidence=0.9,
+        )
+        _persist_fingerprint_cluster(session, FingerprintCluster(cards=[c1, c2]))
+        session.flush()
+        from gni.infrastructure.models import EventArticle
+
+        linked = list(
+            session.scalars(select(EventArticle.article_id).where(EventArticle.event_id == eid)).all()
+        )
+        assert linked == [a1]
+
+
+def test_step_d_explain_relation_emits_diagnostics_fields():
+    a = FingerprintCard(
+        article_id="d1",
+        actor="United States",
+        action="announces export controls",
+        object="advanced chips batch 3",
+        summary="US announces export controls on advanced chips batch 3",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    b = FingerprintCard(
+        article_id="d2",
+        actor="Washington",
+        action="unveils export restrictions",
+        object="advanced semiconductors batch 3",
+        summary="Washington unveils export restrictions batch 3",
+        published_at=T0,
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    explained = explain_relation(
+        a, b, candidate_retrieval_reasons=["shared_actor_key", "shared_instance_markers"]
+    )
+    assert explained["decision"] == "SAME_EVENT"
+    assert explained["positive_evidence"]
+    assert "decision_basis" in explained
+    assert "missing_identity_fields" in explained
+    assert explained["candidate_retrieval_reasons"] == [
+        "shared_actor_key",
+        "shared_instance_markers",
+    ]
+
+
+def test_extract_passthrough_instrument_reference_ids():
+    cards = extract_from_structured_candidates(
+        article_id="x1",
+        structured={
+            "event_candidates": [
+                {
+                    "event_relation": "new_event_candidate",
+                    "actor": "United States",
+                    "action": "announces",
+                    "object": "chip controls",
+                    "summary": "US announces chip controls",
+                    "instrument": "EO 14111",
+                    "reference_ids": ["eo-14111"],
+                    "confidence": 0.7,
+                }
+            ]
+        },
+        published_at=T0,
+    )
+    assert len(cards) == 1
+    assert cards[0].qualifiers.get("instrument") == "EO 14111"
+    assert cards[0].evidence.get("reference_ids") == ["eo-14111"]
+    ident = build_event_identity(cards[0])
+    assert ident.instrument == "EO 14111"
+    assert "eo-14111" in ident.reference_ids

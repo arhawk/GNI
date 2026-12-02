@@ -352,6 +352,20 @@ def extract_from_structured_candidates(
                 event_time = None
         loc_raw = str(item.get("location") or "").strip() or None
         loc_label, loc_cid = guess_location_from_text(loc_raw or summary or "")
+        # Pass through optional identity anchors when upstream already provides them
+        # (no schema migration; stored in JSON evidence/qualifiers only).
+        instrument = (
+            str(item.get("instrument") or item.get("policy_instrument") or "").strip() or None
+        )
+        raw_refs = item.get("reference_ids") or item.get("event_evidence_refs") or []
+        if isinstance(raw_refs, str):
+            raw_refs = [raw_refs]
+        reference_ids = [str(r).strip() for r in raw_refs if str(r).strip()]
+        qualifiers: dict[str, Any] = {"event_relation": relation}
+        if instrument:
+            qualifiers["instrument"] = instrument
+        if reference_ids:
+            qualifiers["reference_ids"] = reference_ids
         cards.append(
             FingerprintCard(
                 article_id=article_id,
@@ -362,7 +376,7 @@ def extract_from_structured_candidates(
                 event_type=None,
                 location_label=loc_raw or loc_label,
                 location_country_id=loc_cid,
-                qualifiers={"event_relation": relation},
+                qualifiers=qualifiers,
                 summary=(summary or f"{actor or ''} {action or ''} {obj or ''}".strip())[:280],
                 event_time=event_time,  # Explicitly None when unknown — never published_at
                 published_at=published_at,
@@ -371,6 +385,8 @@ def extract_from_structured_candidates(
                     "mode": "article_intelligence_v2",
                     "event_relation": relation,
                     "event_evidence_refs": list(item.get("event_evidence_refs") or []),
+                    "instrument": instrument,
+                    "reference_ids": reference_ids,
                     "raw_actor": item.get("actor"),
                     "raw_action": item.get("action"),
                     "raw_object": item.get("object"),

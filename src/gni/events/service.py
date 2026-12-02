@@ -407,10 +407,11 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
 
     if existing is not None:
         event_id = existing.id
-        if existing.status not in _PRESERVE_EVENT_STATUSES:
+        preserved = existing.status in _PRESERVE_EVENT_STATUSES
+        if not preserved:
             existing.title = cl.title
             existing.summary = summary
-            existing.event_type = cl.cards[0].event_type
+            existing.event_type = cl.representative.event_type
             # dormant/closed are set by refresh_event_lifecycle, not by clustering.
             if existing.status in RECENT_TIER_STATUSES:
                 existing.status = "active" if cl.high_confidence else "proto"
@@ -423,9 +424,13 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
             existing.action_key = cl.action_key
             existing.object_key = cl.object_key
             existing.event_time = true_event_time
-            existing.qualifiers = cl.cards[0].qualifiers or {}
+            existing.qualifiers = cl.representative.qualifiers or {}
             existing.fingerprint_hash = fp
             existing.schema_version = "event_v0.2"
+        # Step C: locked/confirmed/merged — freeze metadata AND auto article links.
+        # Manual merge/split APIs remain the only way to alter those memberships.
+        if preserved:
+            return event_id, False
         linked = set(
             session.scalars(
                 select(EventArticle.article_id).where(EventArticle.event_id == event_id)
@@ -445,7 +450,7 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
         id=event_id,
         title=cl.title,
         summary=summary,
-        event_type=cl.cards[0].event_type,
+        event_type=cl.representative.event_type,
         status="active" if cl.high_confidence else "proto",
         importance_score=cl.importance_score,
         window_start=cl.window_start,
@@ -455,7 +460,7 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
         action_key=cl.action_key,
         object_key=cl.object_key,
         event_time=true_event_time,
-        qualifiers=cl.cards[0].qualifiers or {},
+        qualifiers=cl.representative.qualifiers or {},
         fingerprint_hash=fp,
         schema_version="event_v0.2",
     )
