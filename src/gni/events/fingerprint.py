@@ -95,6 +95,24 @@ _INFLECT_MAP = {
     "imposed": "impose",
     "bans": "ban",
     "banned": "ban",
+    "buying": "buy",
+    "buys": "buy",
+    "bought": "buy",
+    "purchasing": "purchase",
+    "purchases": "purchase",
+    "purchased": "purchase",
+    "denies": "deny",
+    "denied": "deny",
+    "denying": "deny",
+    "votes": "vote",
+    "voted": "vote",
+    "voting": "vote",
+    "elects": "elect",
+    "elected": "elect",
+    "elections": "election",
+    "holds": "hold",
+    "held": "hold",
+    "holding": "hold",
 }
 
 ACTOR_ALIASES: dict[str, str] = {
@@ -149,9 +167,18 @@ ACTOR_ALIASES: dict[str, str] = {
 
 TIME_WINDOW = timedelta(hours=72)
 SAME_THRESHOLD = 0.72
+# Near-duplicate syndication may clear SAME_EVENT slightly below the generic bar
+# once positive near-dup evidence is present (still requires no hard instance conflicts).
+NEAR_DUP_SAME_THRESHOLD = 0.68
+# Cross-language hard-news outcome clusters (election/referendum) often score lower
+# because object fields fragment; still require shared_hard_news_outcome evidence.
+HARD_NEWS_SAME_THRESHOLD = 0.50
 AUTO_LINK_THRESHOLD = 0.78
 AMBIGUOUS_LOW = 0.45
 AMBIGUOUS_HIGH = 0.72
+NEAR_DUP_TITLE_THRESHOLD = 0.90
+NEAR_DUP_SUMMARY_THRESHOLD = 0.88
+NEAR_DUP_BLOB_THRESHOLD = 0.84
 
 # Configurable match weights (actor / action / object / time / summary).
 DEFAULT_MATCH_WEIGHTS: dict[str, float] = {
@@ -739,9 +766,15 @@ def _actor_similarity(a: FingerprintCard, b: FingerprintCard) -> tuple[float, bo
             return 1.0, False
         return 0.0, True
     sim = rapidfuzz_ratio(a.actor_text, b.actor_text)
-    if a.actor_text and b.actor_text and sim < 0.35:
+    # Shared head token (e.g. "taiwan voters" / "taiwan residents") is not a hard conflict.
+    toks_a = tokenize(a.actor_text)
+    toks_b = tokenize(b.actor_text)
+    shared_head = bool(toks_a & toks_b)
+    if a.actor_text and b.actor_text and sim < 0.35 and not shared_head:
         # Distinct non-keyed actors with low text overlap → soft conflict
         return sim, True
+    if shared_head and sim < 0.35:
+        sim = max(sim, 0.4)
     return sim, False
 
 
@@ -750,10 +783,19 @@ def _action_similarity(a: FingerprintCard, b: FingerprintCard) -> tuple[float, b
         if a.action_key == b.action_key:
             return 1.0, False
         return 0.0, True
+    # Canonical synonym map even when keys were not pre-populated on the card.
+    ka, kb = normalize_action_key(a.action), normalize_action_key(b.action)
+    if ka and kb and ka == kb:
+        return 1.0, False
     # Blend RapidFuzz phrase similarity with TF-IDF over action text.
     rf = rapidfuzz_ratio(a.action_text, b.action_text)
     tf = tfidf_cosine(a.action_text, b.action_text)
     sim = 0.6 * rf + 0.4 * tf
+    # Stem-level overlap (buy/buying vs purchase/purchasing after inflection + synonym key).
+    stem_a = {_stem_token(t) for t in tokenize(a.action_text)}
+    stem_b = {_stem_token(t) for t in tokenize(b.action_text)}
+    if stem_a and stem_b and not stem_a.isdisjoint(stem_b):
+        sim = max(sim, 0.55)
     if a.action_text and b.action_text and sim < 0.35:
         return sim, True
     return sim, False
@@ -975,6 +1017,119 @@ def _specific_object_tokens(*texts: str | None) -> set[str]:
     return toks
 
 
+_HARD_NEWS_OUTCOME_RE = re.compile(
+    r"(elect(?:ion|ions|ed)?|vote[sd]?|voting|referendum|ballot|polls?|"
+    r"mayor(?:al)?|concede[sd]?|wahl(?:en)?|选举|选战|公投|投票|举行)",
+    re.IGNORECASE,
+)
+_HARD_NEWS_REFERENDUM_RE = re.compile(
+    r"(referendum|nuclear|公投|核武|核电|核能|核四|核\-free|nuclear\-free)",
+    re.IGNORECASE,
+)
+_HARD_NEWS_LOCAL_ELECTION_RE = re.compile(
+    r"(mayor(?:al)?|local\s+elect(?:ion|ions)|local\s+poll|kommunal|"
+    r"九合一|地方选举|地方選舉|县市长|縣市長|\bdpp\b|\bkmt\b|taipei\s+race|"
+    r"ruling\s+party|opposition\s+retains)",
+    re.IGNORECASE,
+)
+
+
+def _card_title(card: FingerprintCard) -> str | None:
+    ev = card.evidence or {}
+    t = ev.get("title")
+    if isinstance(t, str) and t.strip():
+        return t.strip()
+    return None
+
+
+def _identity_blob(card: FingerprintCard) -> str:
+    parts = [
+        _card_title(card),
+        card.actor,
+        card.action,
+        card.object,
+        card.target,
+        card.summary,
+    ]
+    return " ".join(p for p in parts if p)
+
+
+def surface_near_duplicate(a: FingerprintCard, b: FingerprintCard) -> bool:
+    """Syndication / near-duplicate surfaces (title, summary, or identity blob)."""
+    ta, tb = _card_title(a), _card_title(b)
+    if ta and tb and rapidfuzz_ratio(ta, tb) >= NEAR_DUP_TITLE_THRESHOLD:
+        return True
+    if a.summary and b.summary and rapidfuzz_ratio(a.summary, b.summary) >= NEAR_DUP_SUMMARY_THRESHOLD:
+        return True
+    if rapidfuzz_ratio(_identity_blob(a), _identity_blob(b)) >= NEAR_DUP_BLOB_THRESHOLD:
+        return True
+    return False
+
+
+def _hard_news_family(blob: str) -> str | None:
+    """Coarse hard-news family so local elections do not glue onto nuclear referenda."""
+    if not blob or not _HARD_NEWS_OUTCOME_RE.search(blob):
+        return None
+    if _HARD_NEWS_REFERENDUM_RE.search(blob):
+        return "referendum"
+    if _HARD_NEWS_LOCAL_ELECTION_RE.search(blob):
+        return "local_election"
+    return "vote_generic"
+
+
+def _hard_news_shared_outcome(
+    a: FingerprintCard,
+    b: FingerprintCard,
+    *,
+    detail: dict[str, Any],
+) -> bool:
+    """Retain hard-news election/referendum/vote clusters without marker-less topic merges.
+
+    Requires an outcome cue on action or title (not summary alone) so reaction/statement
+    pieces that merely mention an election do not glue onto the results cluster.
+    Local-election and referendum families do not cross-merge.
+    """
+    action_title_a = f"{a.action or ''} {_card_title(a) or ''}"
+    action_title_b = f"{b.action or ''} {_card_title(b) or ''}"
+    fam_a = _hard_news_family(action_title_a)
+    fam_b = _hard_news_family(action_title_b)
+    if not fam_a or not fam_b or fam_a != fam_b:
+        return False
+    if detail.get("instance_conflict"):
+        return False
+    # Drop ultra-generic geography/process tokens from the shared-token bar.
+    generic_shared = {
+        "taiwan",
+        "local",
+        "party",
+        "result",
+        "results",
+        "vote",
+        "votes",
+        "voter",
+        "voters",
+        "election",
+        "elections",
+        "poll",
+        "polls",
+    }
+    spec_a = _specific_object_tokens(a.summary, a.object, a.target, _card_title(a))
+    spec_b = _specific_object_tokens(b.summary, b.object, b.target, _card_title(b))
+    shared = (spec_a & spec_b) - generic_shared
+    if len(shared) >= 2:
+        return True
+    if len(shared) >= 1 and float(detail.get("summary") or 0.0) >= 0.35:
+        return True
+    # Same family + strong title token overlap (multi-language may share few Latin tokens).
+    ta, tb = _card_title(a), _card_title(b)
+    if ta and tb and len((tokenize(ta) & tokenize(tb)) - generic_shared) >= 2:
+        return True
+    # Same specific family with aligned action keys is enough for multi-language coverage.
+    if fam_a in {"local_election", "referendum"} and float(detail.get("action") or 0.0) >= 0.7:
+        return True
+    return False
+
+
 def detect_explicit_instance_conflicts(
     a: FingerprintCard,
     b: FingerprintCard,
@@ -988,12 +1143,14 @@ def detect_explicit_instance_conflicts(
     id_a = id_a or build_event_identity(a)
     id_b = id_b or build_event_identity(b)
     conflicts: list[str] = []
+    near = surface_near_duplicate(a, b)
 
     if detail.get("instance_conflict"):
         conflicts.append("different_instance_markers")
-    if detail.get("actor_conflict"):
+    # Near-duplicate syndication: fragmented actor/action surfaces are not hard conflicts.
+    if detail.get("actor_conflict") and not near:
         conflicts.append("different_actor")
-    if detail.get("action_conflict"):
+    if detail.get("action_conflict") and not near:
         conflicts.append("different_action")
     if detail.get("target_conflict"):
         conflicts.append("different_target")
@@ -1016,14 +1173,25 @@ def detect_explicit_instance_conflicts(
         conflicts.append("different_event_time")
 
     # Distinct concrete objects with only weak overlap (when both sides have specific tokens).
+    # Skip when near-dup syndication, hard-news shared outcome, or strongly aligned action+actor
+    # (object fields often split differently across syndication / multi-language coverage).
     spec_a = _specific_object_tokens(a.object, a.target)
     spec_b = _specific_object_tokens(b.object, b.target)
+    action_s = float(detail.get("action") or 0.0)
+    actor_aligned = bool(
+        (a.actor_key and b.actor_key and a.actor_key == b.actor_key)
+        or float(detail.get("actor") or 0.0) >= 0.4
+    )
+    hard_news = _hard_news_shared_outcome(a, b, detail=detail)
     if (
         spec_a
         and spec_b
         and spec_a.isdisjoint(spec_b)
         and float(detail.get("object") or 0.0) < 0.35
         and not detail.get("instance_match")
+        and not near
+        and not hard_news
+        and not (action_s >= 0.7 and actor_aligned)
     ):
         conflicts.append("different_object_instance")
 
@@ -1053,11 +1221,17 @@ def has_positive_same_action_instance_evidence(
     id_a = id_a or build_event_identity(a)
     id_b = id_b or build_event_identity(b)
     evidence: list[str] = []
+    near = surface_near_duplicate(a, b)
 
-    if detail.get("actor_conflict") or detail.get("action_conflict"):
+    # Soft actor/action conflicts are tolerated only for near-dup syndication with aligned objects
+    # or summaries; labeled instance / stage conflicts still block below.
+    soft_conflict = bool(detail.get("actor_conflict") or detail.get("action_conflict"))
+    if soft_conflict and not near:
         return False, evidence
     # Distinct action stages are different concrete actions even with similar objects.
     if id_a.action_stage and id_b.action_stage and id_a.action_stage != id_b.action_stage:
+        return False, evidence
+    if detail.get("instance_conflict"):
         return False, evidence
 
     shared = instance_markers_shared(a.instance_markers, b.instance_markers)
@@ -1112,6 +1286,14 @@ def has_positive_same_action_instance_evidence(
         and concrete_ok
     ):
         evidence.append("aligned_event_time_and_object")
+
+    # Near-duplicate syndication (identical/near titles or identity blobs).
+    if near and not detail.get("instance_conflict"):
+        evidence.append("near_duplicate_syndication")
+
+    # Hard-news election/referendum/vote outcome cluster retention.
+    if _hard_news_shared_outcome(a, b, detail=detail):
+        evidence.append("shared_hard_news_outcome")
 
     return bool(evidence), evidence
 
@@ -1264,11 +1446,25 @@ def explain_relation(
     # 2) Positive identity evidence required for SAME_EVENT.
     elif (
         positive_ok
-        and score >= SAME_THRESHOLD
-        and not detail.get("actor_conflict")
-        and not detail.get("action_conflict")
         and not detail.get("target_conflict")
         and not detail.get("instance_conflict")
+        and (
+            (
+                score >= SAME_THRESHOLD
+                and not detail.get("actor_conflict")
+                and not detail.get("action_conflict")
+            )
+            or (
+                # Near-dup syndication: slightly lower bar with fragmented surfaces.
+                score >= NEAR_DUP_SAME_THRESHOLD
+                and bool(set(positive) & {"near_duplicate_syndication", "shared_instance_marker"})
+            )
+            or (
+                # Hard-news election/referendum clusters (often cross-language).
+                score >= HARD_NEWS_SAME_THRESHOLD
+                and "shared_hard_news_outcome" in positive
+            )
+        )
     ):
         decision, basis = "SAME_EVENT", "positive_action_instance_evidence"
     # 3) Thin / incomplete identity → unresolved rather than guess-merge.

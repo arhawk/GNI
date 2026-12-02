@@ -120,6 +120,11 @@ def cards_for_articles(
                         event_time = None
                 from gni.events.fingerprint import valid_action_key, valid_actor_key
 
+                evidence = dict(row.evidence or {})
+                # Preserve article title for near-dup / hard-news recall even when
+                # persisted candidate evidence omitted it.
+                if a.title and not evidence.get("title"):
+                    evidence["title"] = a.title
                 card = FingerprintCard(
                     article_id=a.id,
                     actor=fp.get("actor"),
@@ -134,7 +139,7 @@ def cards_for_articles(
                     event_time=event_time,
                     published_at=a.published_at or a.first_seen_at,
                     confidence=row.confidence or 0.5,
-                    evidence=row.evidence or {},
+                    evidence=evidence,
                     analysis_id=row.analysis_id,
                     article_version_id=row.article_version_id,
                     llm_actor_key=valid_actor_key(fp.get("llm_actor_key")),

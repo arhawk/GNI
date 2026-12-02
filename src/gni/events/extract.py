@@ -28,13 +28,20 @@ _EN_PATTERNS = [
     re.compile(
         r"(?P<actor>[A-Z][\w\.\-]+(?:\s+[A-Z][\w\.\-]+){0,3})\s+"
         r"(?P<action>announces?|unveils?|signs?|launches?|approves?|sanctions?|"
-        r"warns?|accuses?|meets?|visits?|invests?|responds?)\s+"
+        r"warns?|accuses?|meets?|visits?|invests?|responds?|denies?|buys?|purchases?)\s+"
         r"(?:to\s+|on\s+|against\s+)?(?P<object>.{3,80})",
         re.I,
     ),
     re.compile(
         r"(?P<object>.{3,60})\s*:\s*(?P<actor>[A-Z][\w\.\-]+(?:\s+[A-Z][\w\.\-]+){0,2})\s+"
         r"(?P<action>announces?|unveils?|signs?)",
+        re.I,
+    ),
+    # Hard-news election / referendum headlines (actor optional).
+    re.compile(
+        r"(?P<actor>[A-Z][\w\.\-]+(?:\s+[A-Z][\w\.\-]+){0,3})?\s*"
+        r"(?P<action>elections?|votes?|voted|referendum|polls?|wahlen?|选举|公投|投票)\b"
+        r"(?P<object>.{0,80})",
         re.I,
     ),
 ]
@@ -67,12 +74,40 @@ _CLEAR_ACTION_TOKENS = frozenset(
         "accuses",
         "respond",
         "responds",
+        "deny",
+        "denies",
+        "denied",
+        "buy",
+        "buys",
+        "buying",
+        "purchase",
+        "purchases",
+        "purchasing",
+        "vote",
+        "votes",
+        "voted",
+        "election",
+        "elections",
+        "referendum",
+        "poll",
+        "polls",
+        "wahl",
+        "wahlen",
         "宣布",
         "签署",
         "制裁",
         "访问",
         "会晤",
+        "选举",
+        "公投",
+        "投票",
     }
+)
+
+_HARD_NEWS_TITLE_RE = re.compile(
+    r"(election|elections|referendum|vote|votes|voted|poll|polls|mayor|"
+    r"wahl|wahlen|选举|公投|投票|选战)",
+    re.IGNORECASE,
 )
 
 PROMPT_VERSION = "deterministic_v0.2"
@@ -167,11 +202,17 @@ def heuristic_extract(
     toks = tokenize(title)
     obj_toks = sorted(toks - {"china", "chinese", "beijing"})[:8]
     loc_label, loc_cid = guess_location_from_text(text)
-    # Actor only when the title literally mentions China (no fabricated country mapping).
+    # Actor only when the title literally mentions a known surface (no fabricated mapping).
     actor = None
     low = (title or "").lower()
     if "china" in low or "chinese" in low or "beijing" in low:
         actor = "China"
+    elif "taiwan" in low or "台北" in (title or "") or "台湾" in (title or "") or "台灣" in (title or ""):
+        actor = "Taiwan"
+    elif "south korea" in low or "seoul" in low:
+        actor = "South Korea"
+    elif "indonesia" in low and ("eu" in low or "european" in low):
+        actor = "European Union"
     cards.append(
         FingerprintCard(
             article_id=article_id,
@@ -391,6 +432,7 @@ def extract_from_structured_candidates(
                     "raw_action": item.get("action"),
                     "raw_object": item.get("object"),
                     "raw_target": item.get("target"),
+                    "title": title,
                 },
                 analysis_id=analysis_id,
                 article_version_id=article_version_id,
@@ -398,6 +440,35 @@ def extract_from_structured_candidates(
                 llm_action_key=valid_action_key(item.get("action_key")),
             )
         )
+    # Hard-news retention: when the title clearly reports an election/referendum/vote but
+    # structured candidates only captured side mentions (or unrelated complete facets),
+    # keep a title-derived candidate so syndication/cluster matching is not starved.
+    if title and _HARD_NEWS_TITLE_RE.search(title):
+        has_outcome_card = any(
+            (not c.is_background)
+            and (
+                _HARD_NEWS_TITLE_RE.search(c.action or "")
+                or _HARD_NEWS_TITLE_RE.search(c.summary or "")
+            )
+            for c in cards
+        )
+        if not has_outcome_card:
+            for h in heuristic_extract(
+                article_id=article_id,
+                title=title,
+                published_at=published_at,
+                spans=spans,
+                analysis_id=analysis_id,
+                article_version_id=article_version_id,
+            ):
+                if h.is_background:
+                    continue
+                h.evidence = {
+                    **(h.evidence or {}),
+                    "title": title,
+                    "augment": "hard_news_title",
+                }
+                cards.append(h)
     return cards
 
 
@@ -463,6 +534,9 @@ def _card_from_row(row: ArticleEventCandidate, article: Article) -> FingerprintC
             event_time = datetime.fromisoformat(et.replace("Z", "+00:00"))
         except ValueError:
             event_time = None
+    evidence = dict(row.evidence or {})
+    if article.title and not evidence.get("title"):
+        evidence["title"] = article.title
     return FingerprintCard(
         article_id=article.id,
         actor=fp.get("actor"),
@@ -477,7 +551,7 @@ def _card_from_row(row: ArticleEventCandidate, article: Article) -> FingerprintC
         event_time=event_time,
         published_at=article.published_at or article.first_seen_at,
         confidence=row.confidence or 0.5,
-        evidence=row.evidence or {},
+        evidence=evidence,
         analysis_id=row.analysis_id,
         article_version_id=row.article_version_id,
         llm_actor_key=valid_actor_key(fp.get("llm_actor_key")),

@@ -900,3 +900,136 @@ def test_extract_passthrough_instrument_reference_ids():
     ident = build_event_identity(cards[0])
     assert ident.instrument == "EO 14111"
     assert "eo-14111" in ident.reference_ids
+
+
+def test_recall_near_duplicate_syndication_same_event():
+    """Identical titles with fragmented object fields should SAME_EVENT via near-dup evidence."""
+    title = "EU and Indonesia sign trade deal"
+    a = FingerprintCard(
+        article_id="eu1",
+        actor="European Union",
+        action="sign trade deal",
+        object="Indonesia",
+        summary="The EU and Indonesia signed a trade deal.",
+        published_at=T0,
+        evidence={"title": title},
+    )
+    b = FingerprintCard(
+        article_id="eu2",
+        actor="EU and Indonesia",
+        action="sign",
+        object="trade deal",
+        summary="EU and Indonesia sign trade deal",
+        published_at=T0,
+        evidence={"title": title},
+    )
+    explained = explain_relation(a, b)
+    assert explained["decision"] == "SAME_EVENT"
+    assert "near_duplicate_syndication" in explained["positive_evidence"]
+    assert "different_object_instance" not in explained["conflicts"]
+
+
+def test_recall_buy_purchase_synonym_near_dup():
+    title = "CBS News investigation finds US-based firms buying advanced Nvidia chips"
+    a = FingerprintCard(
+        article_id="cbs1",
+        actor="US-based firms with Chinese owners",
+        action="buying",
+        object="advanced Nvidia chips",
+        summary=title,
+        published_at=T0,
+        evidence={"title": title},
+    )
+    b = FingerprintCard(
+        article_id="cbs2",
+        actor="US-based firms with Chinese owners",
+        action="purchasing",
+        object="advanced Nvidia chips",
+        summary=title,
+        published_at=T0,
+        evidence={"title": title},
+    )
+    explained = explain_relation(a, b)
+    assert a.action_key == b.action_key == "BUY"
+    assert explained["decision"] == "SAME_EVENT"
+    assert explained["positive_evidence"]
+
+
+def test_recall_hard_news_election_cluster_without_reunification_merge():
+    election_a = FingerprintCard(
+        article_id="el1",
+        actor="Taiwan's DPP",
+        action="won local elections",
+        object="10 of 22 mayoral races",
+        summary="The DPP secured its best local election result in a decade.",
+        published_at=T0,
+        evidence={
+            "title": "Taiwan's ruling party secures decade-best result in local polls"
+        },
+    )
+    election_b = FingerprintCard(
+        article_id="el2",
+        actor="Taiwan voters",
+        action="held local elections",
+        object="nine-in-one local elections",
+        summary="Taiwan held nine-in-one local elections on November 29.",
+        published_at=T0,
+        evidence={"title": "台湾地方选举：北蓝南绿，台中大翻转"},
+    )
+    explained = explain_relation(election_a, election_b)
+    assert explained["decision"] == "SAME_EVENT"
+    assert "shared_hard_news_outcome" in explained["positive_evidence"]
+
+    reaction = FingerprintCard(
+        article_id="re1",
+        actor="China TAO",
+        action="stated reunification cannot be stopped",
+        object="reunification",
+        summary="TAO responded to Taiwan local elections saying reunification cannot be stopped.",
+        published_at=T0,
+        evidence={"title": "China says reunification with Taiwan cannot be stopped"},
+    )
+    explained_rx = explain_relation(election_b, reaction)
+    assert explained_rx["decision"] != "SAME_EVENT"
+
+    nuclear = FingerprintCard(
+        article_id="nu1",
+        actor="Taiwan voters",
+        action="voted to end nuclear-free homeland policy",
+        object="nuclear-free homeland policy",
+        summary="A majority of voters backed ending the nuclear-free homeland policy.",
+        published_at=T0,
+        evidence={
+            "title": "Taiwan votes to end 'nuclear-free homeland' policy and reopen door to nuclear power use"
+        },
+    )
+    explained_nu = explain_relation(election_a, nuclear)
+    assert explained_nu["decision"] != "SAME_EVENT"
+
+
+def test_recall_near_dup_does_not_override_instance_markers():
+    a = FingerprintCard(
+        article_id="b15",
+        actor="United States",
+        action="announces",
+        object="export controls batch 15",
+        summary="US announces export controls batch 15",
+        published_at=T0,
+        evidence={"title": "US announces export controls batch 15"},
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    b = FingerprintCard(
+        article_id="b16",
+        actor="United States",
+        action="announces",
+        object="export controls batch 16",
+        summary="US announces export controls batch 16",
+        published_at=T0,
+        evidence={"title": "US announces export controls batch 16"},
+        llm_actor_key="us",
+        llm_action_key="ANNOUNCE",
+    )
+    explained = explain_relation(a, b)
+    assert explained["decision"] != "SAME_EVENT"
+    assert "different_instance_markers" in explained["conflicts"]

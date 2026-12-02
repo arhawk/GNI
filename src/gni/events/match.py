@@ -359,10 +359,17 @@ def _passes_bridge_check(
             "conflicts": list(explained_rep.get("conflicts") or []),
             "decision_basis": explained_rep.get("decision_basis"),
         }
-    if rel_rep != "SAME_EVENT" or score_rep < 0.72:
+    pe_rep = set(explained_rep.get("positive_evidence") or [])
+    if "shared_hard_news_outcome" in pe_rep:
+        bridge_floor = 0.50
+    elif pe_rep & {"near_duplicate_syndication", "shared_instance_marker"}:
+        bridge_floor = 0.68
+    else:
+        bridge_floor = 0.72
+    if rel_rep != "SAME_EVENT" or score_rep < bridge_floor:
         return False, None
     # Positive evidence must be present on the rep edge (score alone is insufficient).
-    if not explained_rep.get("positive_evidence"):
+    if not pe_rep:
         return False, {
             "reason": "no_positive_evidence_vs_representative",
             "card": card.article_id,
