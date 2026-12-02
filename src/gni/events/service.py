@@ -232,6 +232,9 @@ def rebuild_proto_events(
     use_llm: bool = True,
     grouping: str = "llm_daily",
     mode: str | None = None,
+    dry_run: bool = False,
+    eval_article_ids: list[str] | None = None,
+    eval_report_path: str | None = None,
 ) -> dict[str, Any]:
     """Rebuild events via fingerprint extract→match→rollup.
 
@@ -239,6 +242,11 @@ def rebuild_proto_events(
       - "llm_daily": one batch LLM grouping call per day; falls back to rules per day on any failure.
       - "rule": pairwise rule/LLM-judge greedy clustering over all cards (legacy path).
       - "deterministic": zero-LLM retrieval + rule matching (Phase B). Alias: mode="deterministic".
+
+    dry_run:
+      When True, perform Phase C offline evaluation with **no production mutations**
+      (no Event / EventArticle / rollup / lifecycle writes; no candidate appends on live path).
+      Returns an evaluation report payload instead of persist stats.
 
     Default remains llm_daily for backward compatibility. Production deterministic linking
     as the default is deferred to Phase D — pass mode/grouping explicitly for deterministic runs.
@@ -249,6 +257,24 @@ def rebuild_proto_events(
     if mode == "deterministic" or grouping == "deterministic":
         grouping = "deterministic"
         use_llm = False
+
+    if dry_run:
+        from gni.events.eval_dry_run import export_evaluation_report, run_dry_run_evaluation
+
+        report = run_dry_run_evaluation(
+            session,
+            article_ids=eval_article_ids,
+            source="live_db" if eval_article_ids is None else "provided_sample",
+        )
+        report["grouping"] = {"mode": grouping or "deterministic", "dry_run": True}
+        if eval_report_path:
+            from pathlib import Path
+
+            p = Path(eval_report_path)
+            csv_p = p.with_suffix(".csv") if p.suffix.lower() == ".json" else Path(str(p) + ".csv")
+            paths = export_evaluation_report(report, json_path=p, csv_path=csv_p)
+            report["export_paths"] = paths
+        return report
 
     usage = reset_usage()
 

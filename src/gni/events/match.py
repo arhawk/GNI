@@ -211,15 +211,19 @@ def _passes_bridge_check(
         return False
     if len(cluster.cards) == 1:
         return True
-    # Check against up to two additional members to block bridge merges.
+    # Check against additional members to block bridge merges.
+    # Only SAME_EVENT agreements count; RELATED/TOPIC/UNRELATED against any member vetoes.
     agreements = 1
-    for other in cluster.cards[1:3]:
+    checked = 0
+    for other in cluster.cards[1:5]:
         rel_o, _ = resolve_relation(card, other, use_llm=use_llm, weights=weights)
+        checked += 1
         if rel_o == "SAME_EVENT":
             agreements += 1
-        elif rel_o in {"UNRELATED", "SAME_TOPIC_DIFFERENT_EVENT"}:
+        else:
+            # Any non-SAME relation to an existing member blocks transitive chaining.
             return False
-    return agreements >= 2 or len(cluster.cards) == 1
+    return agreements >= 2 or checked == 0
 
 
 def cluster_fingerprints(

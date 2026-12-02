@@ -155,22 +155,188 @@ def cmd_events_rebuild(args: argparse.Namespace) -> int:
     ensure_schema()
     mode = getattr(args, "mode", None)
     grouping = getattr(args, "grouping", None)
+    dry_run = bool(getattr(args, "dry_run", False))
     # Deterministic mode: zero LLM. Default grouping remains llm_daily unless overridden.
     if mode == "deterministic":
         grouping = "deterministic"
     elif not grouping:
         grouping = "llm_daily"
+    if dry_run and grouping != "deterministic":
+        # Dry-run evaluation is defined for the deterministic matcher (Phase C).
+        grouping = "deterministic"
+        mode = "deterministic"
     with session_scope() as session:
         stats = rebuild_proto_events(
             session,
             min_articles=args.min_articles,
             limit=args.limit,
-            extract=not bool(getattr(args, "skip_extract", False)),
+            extract=not bool(getattr(args, "skip_extract", False)) and not dry_run,
             use_llm=grouping != "deterministic" and not bool(getattr(args, "no_llm", False)),
             grouping=grouping,
             mode=mode,
+            dry_run=dry_run,
+            eval_report_path=getattr(args, "eval_report", None),
         )
-    print(json.dumps({"status": "ok", **stats}, ensure_ascii=False, indent=2, default=str))
+    status = stats.get("status", "ok")
+    print(json.dumps({"status": status, **{k: v for k, v in stats.items() if k != "status"}}, ensure_ascii=False, indent=2, default=str))
+    return 0 if status in {"ok", "blocked"} else 1
+
+
+def cmd_events_eval_dry_run(args: argparse.Namespace) -> int:
+    """Phase C offline evaluation (synthetic corpus when no live China-set articles)."""
+    from pathlib import Path
+
+    from gni.core.config import get_settings
+    from gni.events.eval_dry_run import (
+        build_synthetic_evaluation_corpus,
+        export_evaluation_report,
+        run_dry_run_evaluation,
+    )
+    from gni.infrastructure.db import ensure_schema, reset_engine, session_scope
+    from gni.infrastructure.models import Article
+    from gni.metrics.definitions import CHINA_INCLUDE_LEVELS
+    from sqlalchemy import func, select
+
+    out_json = Path(args.out_json)
+    out_csv = Path(args.out_csv) if args.out_csv else out_json.with_suffix(".csv")
+    raw_dir = Path(args.raw_dir) if args.raw_dir else out_json.parent / "raw"
+
+    use_synthetic = bool(args.synthetic)
+    if not use_synthetic:
+        # Probe live DB; fall back to synthetic if empty / unreachable.
+        try:
+            ensure_schema()
+            with session_scope() as session:
+                n = session.scalar(
+                    select(func.count())
+                    .select_from(Article)
+                    .where(
+                        Article.exclude_from_metrics.is_(False),
+                        Article.china_relevance_level.in_(list(CHINA_INCLUDE_LEVELS)),
+                    )
+                )
+                if not n:
+                    use_synthetic = True
+        except Exception:
+            use_synthetic = True
+
+    if use_synthetic:
+        # Isolated sqlite so we never touch a configured production DSN.
+        import os
+        import tempfile
+
+        tmp = Path(tempfile.mkdtemp(prefix="gni_phase_c_")) / "eval.sqlite"
+        os.environ["GNI_DATABASE_URL"] = f"sqlite:///{tmp}"
+        get_settings.cache_clear()
+        reset_engine()
+        ensure_schema()
+        with session_scope() as session:
+            metas, gold = build_synthetic_evaluation_corpus(session, target=args.sample_size)
+            strata = {m.article_id: m.strata for m in metas}
+            # Snapshot baseline counts before dry-run
+            from gni.infrastructure.models import Event, EventArticle
+
+            before_events = session.scalar(select(func.count()).select_from(Event)) or 0
+            before_links = session.scalar(select(func.count()).select_from(EventArticle)) or 0
+            report = run_dry_run_evaluation(
+                session,
+                article_ids=[m.article_id for m in metas],
+                gold_pairs=gold,
+                strata_map=strata,
+                source="synthetic_corpus",
+            )
+            after_events = session.scalar(select(func.count()).select_from(Event)) or 0
+            after_links = session.scalar(select(func.count()).select_from(EventArticle)) or 0
+            report["mutation_guard"] = {
+                "events_before": before_events,
+                "events_after": after_events,
+                "event_articles_before": before_links,
+                "event_articles_after": after_links,
+                "events_unchanged": before_events == after_events,
+                "event_articles_unchanged": before_links == after_links,
+                "sqlite_path": str(tmp),
+            }
+            report["data_availability"] = {
+                "production_db": False,
+                "reason": "No reachable production DB / empty China-set; used synthetic stratified corpus.",
+                "synthetic_article_count": len(metas),
+                "gold_pair_count": len(gold),
+            }
+    else:
+        ensure_schema()
+        with session_scope() as session:
+            from gni.infrastructure.models import Event, EventArticle
+
+            before_events = session.scalar(select(func.count()).select_from(Event)) or 0
+            before_links = session.scalar(select(func.count()).select_from(EventArticle)) or 0
+            report = run_dry_run_evaluation(session, target_sample=args.sample_size, source="live_db")
+            after_events = session.scalar(select(func.count()).select_from(Event)) or 0
+            after_links = session.scalar(select(func.count()).select_from(EventArticle)) or 0
+            report["mutation_guard"] = {
+                "events_before": before_events,
+                "events_after": after_events,
+                "event_articles_before": before_links,
+                "event_articles_after": after_links,
+                "events_unchanged": before_events == after_events,
+                "event_articles_unchanged": before_links == after_links,
+            }
+            report["data_availability"] = {
+                "production_db": True,
+                "reason": None,
+            }
+
+    # Go / no-go recommendation
+    prec = ((report.get("metrics") or {}).get("linking_precision_manual") or {}).get("linking_precision")
+    fmr = (report.get("metrics") or {}).get("false_merge_rate")
+    prod = (report.get("data_availability") or {}).get("production_db")
+    if not prod:
+        go = "NO-GO"
+        rationale = (
+            "Synthetic-only evaluation; production DB dry-run still required before Phase D."
+        )
+    elif prec is None:
+        go = "NO-GO"
+        rationale = "No manually checked precision sample on live data."
+    elif fmr is not None and fmr > 0.05:
+        go = "NO-GO"
+        rationale = f"False merge rate {fmr:.3f} exceeds 5% caution threshold."
+    elif prec < 0.85:
+        go = "NO-GO"
+        rationale = f"Linking precision {prec:.3f} below 0.85 caution threshold."
+    else:
+        go = "CONDITIONAL-GO"
+        rationale = (
+            "Precision/false-merge look acceptable on checked sample; "
+            "confirm with broader human review before Phase D default flip."
+        )
+    report["phase_d_recommendation"] = {"decision": go, "rationale": rationale}
+
+    paths = export_evaluation_report(report, json_path=out_json, csv_path=out_csv)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    # Large raw dumps: full new/removed link lists
+    delta = report.get("delta") or {}
+    (raw_dir / "new_links.json").write_text(
+        json.dumps(delta.get("new_links") or [], indent=2), encoding="utf-8"
+    )
+    (raw_dir / "removed_links.json").write_text(
+        json.dumps(delta.get("removed_links") or [], indent=2), encoding="utf-8"
+    )
+    (raw_dir / "unresolved.json").write_text(
+        json.dumps(delta.get("unresolved_sample") or [], indent=2), encoding="utf-8"
+    )
+    summary = {
+        "status": report.get("status"),
+        "source": report.get("source"),
+        "sample_articles": (report.get("sample") or {}).get("article_count"),
+        "metrics": report.get("metrics"),
+        "llm_usage": report.get("llm_usage"),
+        "mutation_guard": report.get("mutation_guard"),
+        "phase_d_recommendation": report.get("phase_d_recommendation"),
+        "export_paths": paths,
+        "raw_dir": str(raw_dir),
+        "data_availability": report.get("data_availability"),
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
     return 0
 
 
@@ -631,10 +797,49 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Disable LLM relation judge / grouping even in legacy modes",
     )
+    p_ereb.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Phase C offline evaluation: run deterministic matching with zero production "
+            "mutations (no Event/EventArticle/rollup writes). Implies --mode deterministic."
+        ),
+    )
+    p_ereb.add_argument(
+        "--eval-report",
+        default=None,
+        help="Optional path to write dry-run JSON report (CSV sibling written alongside)",
+    )
     p_ereb.set_defaults(func=cmd_events_rebuild)
     p_eext = events_sub.add_parser("extract", help="Extract event fingerprint candidates")
     p_eext.add_argument("--limit", type=int, default=500, help="Max articles to extract")
     p_eext.set_defaults(func=cmd_events_extract)
+    p_eeval = events_sub.add_parser(
+        "eval-dry-run",
+        help="Phase C stratified dry-run evaluation (live DB or synthetic ~500 corpus)",
+    )
+    p_eeval.add_argument("--sample-size", type=int, default=500, help="Target sample size")
+    p_eeval.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Force synthetic stratified corpus (isolated sqlite; never touches production DSN)",
+    )
+    p_eeval.add_argument(
+        "--out-json",
+        required=True,
+        help="Machine-readable evaluation JSON path",
+    )
+    p_eeval.add_argument(
+        "--out-csv",
+        default=None,
+        help="Metrics CSV path (default: sibling of --out-json)",
+    )
+    p_eeval.add_argument(
+        "--raw-dir",
+        default=None,
+        help="Directory for large raw link dumps (default: <out-json-dir>/raw)",
+    )
+    p_eeval.set_defaults(func=cmd_events_eval_dry_run)
 
     p_reports = sub.add_parser("reports", help="Daily / weekly / monthly report generation")
     reports_sub = p_reports.add_subparsers(dest="reports_command", required=True)

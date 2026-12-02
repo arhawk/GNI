@@ -330,6 +330,7 @@ def extract_from_structured_candidates(
         actor = str(item.get("actor") or "").strip() or None
         action = str(item.get("action") or "").strip() or None
         obj = str(item.get("object") or "").strip() or None
+        target = str(item.get("target") or "").strip() or None
         summary = str(item.get("summary") or "").strip() or None
         if not (actor or action or obj or summary):
             continue
@@ -357,6 +358,7 @@ def extract_from_structured_candidates(
                 actor=actor,
                 action=action,
                 object=obj,
+                target=target,
                 event_type=None,
                 location_label=loc_raw or loc_label,
                 location_country_id=loc_cid,
@@ -372,6 +374,7 @@ def extract_from_structured_candidates(
                     "raw_actor": item.get("actor"),
                     "raw_action": item.get("action"),
                     "raw_object": item.get("object"),
+                    "raw_target": item.get("target"),
                 },
                 analysis_id=analysis_id,
                 article_version_id=article_version_id,
