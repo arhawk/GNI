@@ -6,7 +6,7 @@ import hashlib
 import math
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -200,7 +200,39 @@ UNKNOWN = "UNKNOWN"
 WEAK_MATCH = "WEAK_MATCH"
 FieldCompareStatus = str  # MATCH | CONFLICT | UNKNOWN | WEAK_MATCH
 
+# Reliable identity differences that may hard-block a join (pairwise + cluster).
+# Diagnostic / background labels are intentionally excluded (UNKNOWN ≠ CONFLICT).
+HARD_IDENTITY_CONFLICTS = frozenset(
+    {
+        "different_instance_markers",
+        "different_policy_instrument",
+        "different_official_reference",
+        "different_action_stage",
+        "different_event_time",
+        "different_target",
+        "different_object_instance",
+        "election_vs_reunification_statement",
+        "different_actor",
+        "different_action",
+    }
+)
+
 CANDIDATE_SCHEMA_VERSION = "event_fingerprint_v0.2"
+
+
+@dataclass(frozen=True)
+class IdentityDecision:
+    """Canonical pairwise identity gate shared by scoring and clustering (D3)."""
+
+    status: FieldCompareStatus
+    hard_conflicts: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+    actor_status: FieldCompareStatus = UNKNOWN
+    action_status: FieldCompareStatus = UNKNOWN
+
+    @property
+    def is_conflict(self) -> bool:
+        return self.status == CONFLICT
 
 
 @lru_cache(maxsize=1)
@@ -421,6 +453,7 @@ def normalize_action_key(raw: str | None) -> str | None:
 
     Avoid mapping an entire sentence to a key from an incidental verb when a stronger
     multiword action phrase is present (e.g. 'announces sanctions' → SANCTION not ANNOUNCE).
+    Substring hits require token boundaries so 'invest' does not match 'investigating'.
     """
     if not raw:
         return None
@@ -430,8 +463,15 @@ def normalize_action_key(raw: str | None) -> str | None:
         return amap[s]
     # Prefer longer synonym forms first so multiword phrases win over incidental verbs.
     for form, canon in sorted(amap.items(), key=lambda kv: -len(kv[0])):
-        if form == s or form in s.split() or (len(form) >= 4 and form in s):
+        if form == s or form in s.split():
             return canon
+        # Multiword or CJK forms: allow bounded substring; ASCII stems need token edges.
+        if len(form) >= 4:
+            if re.search(r"[\u4e00-\u9fff]", form):
+                if form in s:
+                    return canon
+            elif re.search(rf"(?<![a-z0-9]){re.escape(form)}(?![a-z0-9])", s):
+                return canon
     for tok in tokenize(s):
         stemmed = _stem_token(tok)
         if stemmed in amap:
@@ -439,6 +479,55 @@ def normalize_action_key(raw: str | None) -> str | None:
         if tok in amap:
             return amap[tok]
     return None
+
+
+def classify_action_key_gap(card: FingerprintCard) -> str | None:
+    """Return a gap reason when ``card.action_key`` is missing, else None (D4).
+
+    Reasons (deterministic, no lexicon growth):
+    - ``empty_action_surface`` — no action / action_text and no usable llm key
+    - ``invalid_llm_action_key`` — llm key present but outside controlled vocabulary
+    - ``unmapped_action_surface`` — surface text present but synonym map misses it
+    """
+    if card.action_key:
+        return None
+    surface = (card.action or card.action_text or "").strip()
+    raw_llm = card.llm_action_key
+    if isinstance(raw_llm, str) and raw_llm.strip() and valid_action_key(raw_llm) is None:
+        return "invalid_llm_action_key"
+    if not surface:
+        return "empty_action_surface"
+    return "unmapped_action_surface"
+
+
+def action_key_gap_summary(cards: Sequence[FingerprintCard]) -> dict[str, Any]:
+    """Aggregate action-key gap counts by reason for eval reports (D4)."""
+    counts: Counter[str] = Counter()
+    examples: dict[str, list[dict[str, str | None]]] = defaultdict(list)
+    for card in cards:
+        reason = classify_action_key_gap(card)
+        if not reason:
+            continue
+        counts[reason] += 1
+        bucket = examples[reason]
+        if len(bucket) < 8:
+            bucket.append(
+                {
+                    "article_id": card.article_id,
+                    "action": (card.action or "")[:120] or None,
+                    "llm_action_key": card.llm_action_key,
+                }
+            )
+    missing = sum(counts.values())
+    return {
+        "missing_action_key_count": missing,
+        "by_reason": dict(counts),
+        "examples_by_reason": dict(examples),
+        "definition": (
+            "Cards with null action_key, stratified by why normalization/vocabulary failed. "
+            "Does not invent synonyms; measurement-only unless a directed D4 fix is applied."
+        ),
+    }
 
 
 # Backward-compatible aliases used across the codebase / tests.
@@ -839,6 +928,102 @@ def action_keys_soft_compatible(a_key: str | None, b_key: str | None) -> bool:
     """True when action keys are equal or a trusted soft pair (VOTE↔APPROVE, DENY↔RESPOND)."""
     status = classify_field_compare(a_key, b_key, soft_pairs=True)
     return status in {MATCH, WEAK_MATCH}
+
+
+def _object_token_overlap(a: FingerprintCard, b: FingerprintCard) -> float:
+    toks_a = set((a.object_key or "").split())
+    toks_b = set((b.object_key or "").split())
+    return len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
+
+
+def decide_identity(
+    a: FingerprintCard,
+    b: FingerprintCard,
+    *,
+    detail: dict[str, Any] | None = None,
+) -> IdentityDecision:
+    """One canonical MATCH/WEAK_MATCH/UNKNOWN/CONFLICT decision for pairwise + cluster.
+
+    Soft-compatible action keys (VOTE↔APPROVE, DENY↔RESPOND) never re-veto as a raw
+    action_key CONFLICT. Stage / instance / instrument markers remain hard blockers.
+    Missing keys are UNKNOWN, never CONFLICT.
+    """
+    detail = detail or score_pair(a, b)
+    raw_conflicts = detect_explicit_instance_conflicts(a, b, detail=detail)
+    hard = [c for c in raw_conflicts if c in HARD_IDENTITY_CONFLICTS]
+    reasons: list[str] = []
+
+    actor_status = classify_field_compare(a.actor_key, b.actor_key)
+    action_status = classify_field_compare(a.action_key, b.action_key, soft_pairs=True)
+    overlap = _object_token_overlap(a, b)
+
+    if instance_markers_conflict(a.instance_markers, b.instance_markers):
+        if "different_instance_markers" not in hard:
+            hard.append("different_instance_markers")
+
+    # Soft action pairs: never treat as different_action hard conflict / raw-key veto.
+    if action_status == WEAK_MATCH:
+        reasons.append("soft_action_pair")
+        hard = [c for c in hard if c != "different_action"]
+
+    remaining = list(hard)
+    if remaining:
+        only_actor = remaining == ["different_actor"]
+        only_action = remaining == ["different_action"]
+        if only_actor and overlap >= 0.5:
+            remaining = []
+            reasons.append("actor_conflict_softened_by_object_overlap")
+        elif only_action and overlap >= 0.6:
+            remaining = []
+            reasons.append("action_conflict_softened_by_object_overlap")
+        elif not only_actor and not only_action:
+            pass  # keep multi-conflict hard set
+        elif only_actor and overlap < 0.5:
+            pass
+        elif only_action and overlap < 0.6:
+            pass
+
+    # Field-status path (no second raw action_key veto after soft/unknown accept).
+    if not remaining:
+        if actor_status == CONFLICT and overlap < 0.5:
+            remaining = ["different_actor"]
+        elif action_status == CONFLICT and overlap < 0.6:
+            remaining = ["different_action"]
+        # WEAK_MATCH / MATCH / UNKNOWN action → no raw-key veto.
+
+    if remaining:
+        return IdentityDecision(
+            status=CONFLICT,
+            hard_conflicts=tuple(remaining),
+            reasons=tuple(reasons) or ("hard_identity_conflict",),
+            actor_status=actor_status,
+            action_status=action_status,
+        )
+
+    if actor_status == MATCH and action_status == MATCH:
+        status: FieldCompareStatus = MATCH
+        if not reasons:
+            reasons.append("keys_match")
+    elif action_status == WEAK_MATCH or actor_status == WEAK_MATCH:
+        status = WEAK_MATCH
+        if not reasons:
+            reasons.append("soft_compatible_keys")
+    elif actor_status == UNKNOWN or action_status == UNKNOWN:
+        status = UNKNOWN
+        if not reasons:
+            reasons.append("missing_identity_fields")
+    else:
+        status = UNKNOWN
+        if not reasons:
+            reasons.append("no_hard_conflict")
+
+    return IdentityDecision(
+        status=status,
+        hard_conflicts=(),
+        reasons=tuple(reasons),
+        actor_status=actor_status,
+        action_status=action_status,
+    )
 
 
 def _action_similarity(a: FingerprintCard, b: FingerprintCard) -> tuple[float, bool]:
@@ -1625,6 +1810,7 @@ def explain_relation(
     id_a = build_event_identity(a)
     id_b = build_event_identity(b)
     conflicts = detect_explicit_instance_conflicts(a, b, detail=detail, id_a=id_a, id_b=id_b)
+    identity = decide_identity(a, b, detail=detail)
     missing = sorted(set(id_a.missing_identity_fields()) | set(id_b.missing_identity_fields()))
     positive_ok, positive = has_positive_same_action_instance_evidence(
         a, b, detail=detail, id_a=id_a, id_b=id_b
@@ -1632,6 +1818,17 @@ def explain_relation(
 
     decision: Relation
     basis: str
+
+    # Canonical identity CONFLICT blocks SAME_EVENT (cluster + pairwise share this gate).
+    if identity.status == CONFLICT and not (
+        set(identity.hard_conflicts) <= {"different_actor", "different_action"}
+        and positive_ok
+    ):
+        # Fall through to nuanced relation labels below using conflict list;
+        # ensure hard identity conflicts are visible on the conflict list.
+        for hc in identity.hard_conflicts:
+            if hc not in conflicts:
+                conflicts.append(hc)
 
     # 1) Hard conflicts first.
     if "different_instance_markers" in conflicts:
@@ -1734,6 +1931,21 @@ def explain_relation(
     else:
         decision, basis = "UNRELATED", "low_score"
 
+    # Final SAME_EVENT must not contradict canonical identity CONFLICT on hard blockers.
+    if decision == "SAME_EVENT" and identity.status == CONFLICT:
+        hard_blockers = [
+            c
+            for c in identity.hard_conflicts
+            if c
+            not in {
+                "different_actor",
+                "different_action",
+            }
+        ]
+        if hard_blockers:
+            decision, basis = "SAME_TOPIC_DIFFERENT_EVENT", "canonical_identity_conflict"
+            score = min(score, 0.45)
+
     return {
         "decision": decision,
         "confidence": round(score, 6),
@@ -1741,6 +1953,9 @@ def explain_relation(
         "conflicts": conflicts,
         "missing_identity_fields": missing,
         "decision_basis": basis,
+        "identity_status": identity.status,
+        "identity_hard_conflicts": list(identity.hard_conflicts),
+        "identity_reasons": list(identity.reasons),
         "candidate_retrieval_reasons": list(candidate_retrieval_reasons or []),
         "score_components": {
             "score": score,

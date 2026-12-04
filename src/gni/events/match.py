@@ -9,13 +9,11 @@ from typing import Any, Sequence
 
 from gni.events.fingerprint import (
     CONFLICT,
-    UNKNOWN,
+    HARD_IDENTITY_CONFLICTS,
     FingerprintCard,
     MatchWeights,
-    action_keys_soft_compatible,
     build_event_identity,
-    classify_field_compare,
-    detect_explicit_instance_conflicts,
+    decide_identity,
     explain_relation,
     fingerprint_hash,
     instance_markers_compatible,
@@ -25,24 +23,8 @@ from gni.events.fingerprint import (
     resolve_relation,
 )
 
-# Reliable identity differences that may hard-block a cluster join.
-# Diagnostic / background labels are intentionally excluded (UNKNOWN ≠ CONFLICT).
-_HARD_IDENTITY_CONFLICTS = frozenset(
-    {
-        "different_instance_markers",
-        "different_policy_instrument",
-        "different_official_reference",
-        "different_action_stage",
-        "different_event_time",
-        "different_target",
-        "different_object_instance",
-        "election_vs_reunification_statement",
-        # Actor/action only when both sides present and not soft-compatible;
-        # soft/text-only mismatches are handled separately with overlap guards.
-        "different_actor",
-        "different_action",
-    }
-)
+# Backward-compatible alias for tests / callers that imported the private name.
+_HARD_IDENTITY_CONFLICTS = HARD_IDENTITY_CONFLICTS
 
 # Positive evidence that may authorize a partial card to *attach* to a complete cluster.
 _PARTIAL_ATTACH_PE = frozenset(
@@ -70,7 +52,7 @@ def facet_id(card: FingerprintCard) -> str:
 
 
 def _hard_identity_conflicts(conflicts: Sequence[str] | None) -> list[str]:
-    return [c for c in (conflicts or []) if c in _HARD_IDENTITY_CONFLICTS]
+    return [c for c in (conflicts or []) if c in HARD_IDENTITY_CONFLICTS]
 
 
 @dataclass
@@ -81,6 +63,10 @@ class FingerprintCluster:
 
     @property
     def article_ids(self) -> list[str]:
+        """Persistence projection: unique article ids (one EventArticle row per article).
+
+        Matching/validation retain all facets in ``cards``; article_id dedupe happens here only.
+        """
         seen: set[str] = set()
         out: list[str] = []
         for c in self.cards:
@@ -175,23 +161,16 @@ class FingerprintCluster:
         return max(self.cards, key=_identity_quality_key)
 
     def refresh_representative(self) -> None:
-        """Keep the highest-evidence card at index 0 for stable downstream reads.
+        """Keep the highest-evidence card at index 0; preserve every facet.
 
-        Dedupes by article_id for persistence (one article → one event link) while
-        preferring the highest-quality facet when an article contributed multiple.
+        Article_id collapsing belongs only at persistence projection (``article_ids``),
+        never here — multi-facet articles must retain facet identity through clustering.
         """
         if len(self.cards) <= 1:
             return
         best = self.representative
-        # Prefer best facet per article; drop weaker same-article facets from the cluster.
-        by_article: dict[str, FingerprintCard] = {best.article_id: best}
-        for c in self.cards:
-            if c.article_id == best.article_id:
-                continue
-            prev = by_article.get(c.article_id)
-            if prev is None or _identity_quality_key(c) > _identity_quality_key(prev):
-                by_article[c.article_id] = c
-        self.cards = [best] + [c for aid, c in by_article.items() if aid != best.article_id]
+        rest = [c for c in self.cards if c is not best]
+        self.cards = [best] + rest
 
 
 def _identity_quality_key(card: FingerprintCard) -> tuple:
@@ -212,54 +191,12 @@ def _identity_quality_key(card: FingerprintCard) -> tuple:
 
 
 def _is_false_merge_pair(a: FingerprintCard, b: FingerprintCard) -> bool:
-    """Reject keyword/country-only false merges and explicit identity conflicts.
+    """Reject false merges via the canonical ``decide_identity`` gate (D3).
 
-    Aligns with pairwise soft action pairs: VOTE↔APPROVE / DENY↔RESPOND must not be
-    re-vetoed here after explain_relation already accepted them. Missing keys are
-    UNKNOWN and never treated as hard key conflicts.
+    Soft action pairs and missing keys are handled inside decide_identity — there is
+    no second raw action_key veto here.
     """
-    conflicts = detect_explicit_instance_conflicts(a, b)
-    hard_hits = _hard_identity_conflicts(conflicts)
-    if hard_hits:
-        # Actor/action conflicts with strong shared positive evidence may still be evaluated
-        # by explain_relation; here we only hard-reject clear instance collisions.
-        only_actor = hard_hits == ["different_actor"]
-        only_action = hard_hits == ["different_action"]
-        if not only_actor and not only_action:
-            return True
-        toks_a = set((a.object_key or "").split())
-        toks_b = set((b.object_key or "").split())
-        overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
-        if only_actor and overlap < 0.5:
-            return True
-        if only_action and overlap < 0.6:
-            return True
-    if instance_markers_conflict(a.instance_markers, b.instance_markers):
-        return True
-
-    actor_status = classify_field_compare(a.actor_key, b.actor_key)
-    if actor_status == CONFLICT:
-        toks_a = set((a.object_key or "").split())
-        toks_b = set((b.object_key or "").split())
-        overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
-        if overlap < 0.5:
-            return True
-    elif actor_status == UNKNOWN:
-        pass  # missing actor key ≠ hard conflict
-
-    action_status = classify_field_compare(
-        a.action_key, b.action_key, soft_pairs=True
-    )
-    if action_status == CONFLICT:
-        toks_a = set((a.object_key or "").split())
-        toks_b = set((b.object_key or "").split())
-        overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
-        if overlap < 0.6:
-            return True
-    elif action_status in {UNKNOWN} or action_keys_soft_compatible(a.action_key, b.action_key):
-        # UNKNOWN or soft-compatible (WEAK_MATCH) — do not raw-key veto.
-        pass
-    return False
+    return decide_identity(a, b).status == CONFLICT
 
 
 @dataclass
@@ -408,7 +345,9 @@ def _passes_bridge_check(
     """Require positive-evidence SAME_EVENT vs representative and core members.
 
     Returns (ok, split_proposal_or_none). Broad/missing-identity cards cannot bridge
-    two distinct concrete identities.
+    two distinct concrete identities. Hard conflicts are scanned against **all**
+    members via ``decide_identity`` (D3); SAME_EVENT agreement still requires
+    complete members with positive evidence.
     """
     rep = cluster.representative
     reasons = index.retrieval_reasons(card, rep) if index is not None else []
@@ -421,15 +360,16 @@ def _passes_bridge_check(
     if use_llm and rel_rep == "INSUFFICIENT":
         rel_rep, score_rep = resolve_relation(card, rep, use_llm=True, weights=weights)
 
-    # Only reliable identity differences block; UNKNOWN / diagnostic labels do not.
-    hard_vs_rep = _hard_identity_conflicts(explained_rep.get("conflicts"))
-    if hard_vs_rep:
+    # Canonical identity gate vs representative (no second raw action_key veto).
+    id_rep = decide_identity(card, rep)
+    if id_rep.status == CONFLICT:
         return False, {
             "reason": "identity_conflict_with_representative",
             "card": card.article_id,
             "rep": rep.article_id,
-            "conflicts": hard_vs_rep,
+            "conflicts": list(id_rep.hard_conflicts),
             "decision_basis": explained_rep.get("decision_basis"),
+            "identity_status": id_rep.status,
         }
     pe_rep = set(explained_rep.get("positive_evidence") or [])
     if "shared_hard_news_outcome" in pe_rep:
@@ -458,25 +398,31 @@ def _passes_bridge_check(
     if len(cluster.cards) == 1:
         return True, None
 
+    rep_key = _facet_key(rep)
+    # D3: scan ALL members for hard identity conflicts (not just a prefix).
+    for other in cluster.cards:
+        if _facet_key(other) == rep_key:
+            continue
+        id_m = decide_identity(card, other)
+        if id_m.status == CONFLICT:
+            return False, {
+                "reason": "identity_conflict_with_member",
+                "card": card.article_id,
+                "member": other.article_id,
+                "conflicts": list(id_m.hard_conflicts),
+                "identity_status": id_m.status,
+            }
+
     agreements = 1
     checked = 0
-    for other in cluster.cards[:5]:
-        if other.article_id == rep.article_id:
+    for other in cluster.cards:
+        if _facet_key(other) == rep_key:
             continue
         # Weak / incomplete members must not alone authorize a bridge.
         if other.completeness != "complete":
             continue
         explained_o = explain_relation(card, other, weights=weights)
         checked += 1
-        hard_vs_member = _hard_identity_conflicts(explained_o.get("conflicts"))
-        if hard_vs_member:
-            return False, {
-                "reason": "identity_conflict_with_member",
-                "card": card.article_id,
-                "member": other.article_id,
-                "conflicts": hard_vs_member,
-                "decision_basis": explained_o.get("decision_basis"),
-            }
         rel_o = str(explained_o["decision"])
         if use_llm and rel_o == "INSUFFICIENT":
             rel_o, _ = resolve_relation(card, other, use_llm=True, weights=weights)
@@ -520,7 +466,7 @@ def _try_attach_partial(
         explained = explain_relation(
             card, rep, weights=weights, candidate_retrieval_reasons=reasons
         )
-        if _hard_identity_conflicts(explained.get("conflicts")):
+        if decide_identity(card, rep).status == CONFLICT:
             continue
         pe = set(explained.get("positive_evidence") or [])
         if explained.get("decision") != "SAME_EVENT":
@@ -532,17 +478,18 @@ def _try_attach_partial(
         floor = 0.40 if "shared_hard_news_outcome" in pe else 0.68
         if score < floor:
             continue
-        # Confirm vs other complete members so a partial cannot soft-bridge incompatible bags.
+        # Confirm vs ALL members so a partial cannot soft-bridge incompatible bags.
         ok_members = True
-        for other in cl.cards[:5]:
-            if other.article_id == rep.article_id:
+        rep_key = _facet_key(rep)
+        for other in cl.cards:
+            if _facet_key(other) == rep_key:
                 continue
+            if decide_identity(card, other).status == CONFLICT:
+                ok_members = False
+                break
             if other.completeness != "complete":
                 continue
             explained_o = explain_relation(card, other, weights=weights)
-            if _hard_identity_conflicts(explained_o.get("conflicts")):
-                ok_members = False
-                break
             if explained_o.get("decision") != "SAME_EVENT":
                 ok_members = False
                 break
