@@ -44,10 +44,20 @@ def test_normalize_unknown_actor_action_no_fake_keys():
         action="flibbertigibbet",
         object="widgets",
     )
-    assert card.is_insufficient
-    assert card.to_fingerprint_dict()["status"] == "INSUFFICIENT_INFORMATION"
-    assert card.to_fingerprint_dict()["actor_key"] is None
-    assert card.to_fingerprint_dict()["fingerprint_hash"] is None
+    # Missing keys no longer force insufficient — NL fields yield complete/partial.
+    assert card.actor_key is None
+    assert card.action_key is None
+    assert card.completeness == "complete"
+    assert card.actor_text == "somerandomorgxyz"
+    assert card.action_text is not None
+    fp = card.to_fingerprint_dict()
+    assert fp["actor_key"] is None
+    assert fp["status"] == "ok"
+    # Text-backed hash present for complete cards; distinct from empty-key collisions.
+    assert fp["fingerprint_hash"] is not None
+    empty = FingerprintCard(article_id="y")
+    assert empty.completeness == "insufficient"
+    assert empty.to_fingerprint_dict()["fingerprint_hash"] is None
 
 
 def test_object_overlap_and_different_actor_not_same():

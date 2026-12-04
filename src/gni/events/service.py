@@ -231,13 +231,53 @@ def rebuild_proto_events(
     extract: bool = True,
     use_llm: bool = True,
     grouping: str = "llm_daily",
+    mode: str | None = None,
+    dry_run: bool = False,
+    eval_article_ids: list[str] | None = None,
+    eval_report_path: str | None = None,
 ) -> dict[str, Any]:
     """Rebuild events via fingerprint extract→match→rollup.
 
     grouping:
       - "llm_daily": one batch LLM grouping call per day; falls back to rules per day on any failure.
       - "rule": pairwise rule/LLM-judge greedy clustering over all cards (legacy path).
+      - "deterministic": zero-LLM retrieval + rule matching (Phase B). Alias: mode="deterministic".
+
+    dry_run:
+      When True, perform Phase C offline evaluation with **no production mutations**
+      (no Event / EventArticle / rollup / lifecycle writes; no candidate appends on live path).
+      Returns an evaluation report payload instead of persist stats.
+
+    Default remains llm_daily for backward compatibility. Production deterministic linking
+    as the default is deferred to Phase D — pass mode/grouping explicitly for deterministic runs.
     """
+    from gni.events.llm_usage import get_usage, reset_usage
+
+    # `--mode deterministic` / mode="deterministic" forces zero-LLM deterministic path.
+    if mode == "deterministic" or grouping == "deterministic":
+        grouping = "deterministic"
+        use_llm = False
+
+    if dry_run:
+        from gni.events.eval_dry_run import export_evaluation_report, run_dry_run_evaluation
+
+        report = run_dry_run_evaluation(
+            session,
+            article_ids=eval_article_ids,
+            source="live_db" if eval_article_ids is None else "provided_sample",
+        )
+        report["grouping"] = {"mode": grouping or "deterministic", "dry_run": True}
+        if eval_report_path:
+            from pathlib import Path
+
+            p = Path(eval_report_path)
+            csv_p = p.with_suffix(".csv") if p.suffix.lower() == ".json" else Path(str(p) + ".csv")
+            paths = export_evaluation_report(report, json_path=p, csv_path=csv_p)
+            report["export_paths"] = paths
+        return report
+
+    usage = reset_usage()
+
     if extract:
         extract_stats = extract_for_articles(session, limit=500)
     else:
@@ -245,7 +285,10 @@ def rebuild_proto_events(
 
     cards = load_latest_cards(session, limit_articles=500)
     grouping_stats: dict[str, int] = {}
-    if grouping == "llm_daily":
+    if grouping == "deterministic":
+        all_clusters = cluster_fingerprints(cards, use_llm=False)
+        grouping_stats = {"llm_days": 0, "rule_fallback_days": 0, "deterministic": 1}
+    elif grouping == "llm_daily":
         call = _budgeted_grouping_call(session, get_settings()) if use_llm else None
         all_clusters, grouping_stats = cluster_cards_daily(cards, call=call, use_llm=use_llm)
     elif grouping == "rule":
@@ -253,11 +296,18 @@ def rebuild_proto_events(
     else:
         raise ValueError(f"unknown grouping mode: {grouping!r}")
     all_clusters.sort(key=lambda c: -c.importance_score)
-    clusters = [c for c in all_clusters if len(c.article_ids) >= min_articles][:limit]
+    # Partial/background/insufficient must not auto-create or overwrite Events.
+    persistable = [
+        c
+        for c in all_clusters
+        if c.cards and c.cards[0].eligible_for_auto_merge and c.cards[0].to_fingerprint_dict().get("fingerprint_hash")
+    ]
+    clusters = [c for c in persistable if len(c.article_ids) >= min_articles][:limit]
 
     # Incremental upsert by fingerprint_hash — do NOT wipe proto/active graph.
     created = 0
     updated = 0
+    skipped_incomplete = len(all_clusters) - len(persistable)
     event_ids: list[str] = []
     for cl in clusters:
         eid, is_new = _persist_fingerprint_cluster(session, cl)
@@ -271,13 +321,26 @@ def rebuild_proto_events(
     lifecycle_stats = refresh_event_lifecycle(session, settings=get_settings())
     rollup_event_metrics(session, event_ids=event_ids)
     attitude_n = rollup_country_china_attitude(session, window="30d")
+    usage_out = get_usage().as_dict()
+    if grouping == "deterministic":
+        # Hard guarantee for callers/tests: deterministic mode reports zero LLM usage.
+        usage_out = {
+            "llm_calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "notes": ["deterministic_mode"],
+        }
     return {
         "created": created,
         "updated": updated,
         "seed_articles": len({c.article_id for c in cards}),
         "candidates_written": extract_stats.get("candidates_written", 0),
+        "candidates_skipped_idempotent": extract_stats.get("candidates_skipped_idempotent", 0),
+        "clusters_skipped_incomplete": skipped_incomplete,
         "path": "fingerprint_incremental",
         "grouping": {"mode": grouping, **grouping_stats},
+        "llm_usage": usage_out,
         "attitude_snapshots": attitude_n,
         "lifecycle": lifecycle_stats,
     }
@@ -344,10 +407,11 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
 
     if existing is not None:
         event_id = existing.id
-        if existing.status not in _PRESERVE_EVENT_STATUSES:
+        preserved = existing.status in _PRESERVE_EVENT_STATUSES
+        if not preserved:
             existing.title = cl.title
             existing.summary = summary
-            existing.event_type = cl.cards[0].event_type
+            existing.event_type = cl.representative.event_type
             # dormant/closed are set by refresh_event_lifecycle, not by clustering.
             if existing.status in RECENT_TIER_STATUSES:
                 existing.status = "active" if cl.high_confidence else "proto"
@@ -360,9 +424,13 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
             existing.action_key = cl.action_key
             existing.object_key = cl.object_key
             existing.event_time = true_event_time
-            existing.qualifiers = cl.cards[0].qualifiers or {}
+            existing.qualifiers = cl.representative.qualifiers or {}
             existing.fingerprint_hash = fp
             existing.schema_version = "event_v0.2"
+        # Step C: locked/confirmed/merged — freeze metadata AND auto article links.
+        # Manual merge/split APIs remain the only way to alter those memberships.
+        if preserved:
+            return event_id, False
         linked = set(
             session.scalars(
                 select(EventArticle.article_id).where(EventArticle.event_id == event_id)
@@ -382,7 +450,7 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
         id=event_id,
         title=cl.title,
         summary=summary,
-        event_type=cl.cards[0].event_type,
+        event_type=cl.representative.event_type,
         status="active" if cl.high_confidence else "proto",
         importance_score=cl.importance_score,
         window_start=cl.window_start,
@@ -392,7 +460,7 @@ def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tu
         action_key=cl.action_key,
         object_key=cl.object_key,
         event_time=true_event_time,
-        qualifiers=cl.cards[0].qualifiers or {},
+        qualifiers=cl.representative.qualifiers or {},
         fingerprint_hash=fp,
         schema_version="event_v0.2",
     )

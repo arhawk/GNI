@@ -88,3 +88,55 @@ APPROVE:
   - passes
   - 批准
   - 通过
+
+BUY:
+  - buy
+  - buys
+  - buying
+  - bought
+  - purchase
+  - purchases
+  - purchasing
+  - purchased
+  - 购买
+  - 采购
+
+DENY:
+  - deny
+  - denies
+  - denied
+  - denying
+  - reject
+  - rejects
+  - rejected
+  - 否认
+  - 否认
+
+VOTE:
+  - vote
+  - votes
+  - voted
+  - voting
+  - elect
+  - elects
+  - elected
+  - election
+  - elections
+  - referendum
+  - ballot
+  - poll
+  - polls
+  - 投票
+  - 选举
+  - 公投
+  - 选战
+  - wahl
+  - wahlen
+
+HOLD:
+  - hold
+  - holds
+  - held
+  - holding
+  - 举行
+  - 召开

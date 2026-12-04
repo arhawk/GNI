@@ -52,7 +52,25 @@
 5. **Link** — 写 `events` + `event_articles`；可选地点  
 6. **Rollup** — 文章情感/立场按篇数占比 → 事件 / 国家×事件；国家对华态度快照  
 
-CLI：`gni events rebuild`（fingerprint 默认）；`--legacy-title` 回退旧标题 Jaccard。
+CLI：`gni events rebuild`（默认仍为 `llm_daily` grouping，兼容旧路径）。
+
+**Deterministic mode（Phase B）+ dry-run（Phase C）：**
+
+```bash
+gni events rebuild --mode deterministic
+# 等价：--grouping deterministic
+
+# Phase C offline evaluation — zero production mutations
+gni events rebuild --mode deterministic --dry-run
+gni events eval-dry-run --synthetic --sample-size 500 --out-json /tmp/phase-c.json
+```
+
+- 零 LLM 调用（归一化 / relation judge / 日批 grouping 全关）
+- RapidFuzz + TF-IDF cosine + token Jaccard + 时间窗 + key 冲突惩罚
+- 重建结果含 `llm_usage.llm_calls == 0`
+- `--dry-run` / `eval-dry-run`：不写 Event / EventArticle / rollup / lifecycle
+- API：`POST /api/events/rebuild?mode=deterministic`
+- 生产默认切到 deterministic linking 属于 Phase D；本阶段需显式选择
 
 **本轮不做：** Embedding 召回、完整实体 KB。
 

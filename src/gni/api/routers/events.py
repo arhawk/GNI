@@ -140,9 +140,27 @@ def api_event_detail(event_id: str) -> dict[str, Any]:
 @router.post("/api/events/rebuild")
 def api_rebuild_events(
     min_articles: int = Query(1, ge=1, le=20),
+    mode: str | None = Query(
+        None,
+        description=(
+            "Pass 'deterministic' for zero-LLM matching (Phase B). "
+            "Default remains llm_daily until Phase D promotes deterministic linking."
+        ),
+    ),
+    grouping: str | None = Query(
+        None,
+        description="llm_daily | rule | deterministic. Overridden by mode=deterministic.",
+    ),
 ) -> dict[str, Any]:
+    resolved_grouping = "deterministic" if mode == "deterministic" else (grouping or "llm_daily")
     with session_scope() as session:
-        return rebuild_proto_events(session, min_articles=min_articles)
+        return rebuild_proto_events(
+            session,
+            min_articles=min_articles,
+            use_llm=resolved_grouping != "deterministic",
+            grouping=resolved_grouping,
+            mode=mode,
+        )
 
 
 @router.post("/api/events/{event_id}/lock")
