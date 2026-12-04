@@ -64,6 +64,11 @@ def _facet_key(card: FingerprintCard) -> tuple[str, str, str, str, str]:
     )
 
 
+def facet_id(card: FingerprintCard) -> str:
+    """Stable string id for one article facet (eval / diagnostics)."""
+    return "\x1f".join(_facet_key(card))
+
+
 def _hard_identity_conflicts(conflicts: Sequence[str] | None) -> list[str]:
     return [c for c in (conflicts or []) if c in _HARD_IDENTITY_CONFLICTS]
 
