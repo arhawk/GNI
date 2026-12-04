@@ -8,9 +8,13 @@ from datetime import datetime
 from typing import Any, Sequence
 
 from gni.events.fingerprint import (
+    CONFLICT,
+    UNKNOWN,
     FingerprintCard,
     MatchWeights,
+    action_keys_soft_compatible,
     build_event_identity,
+    classify_field_compare,
     detect_explicit_instance_conflicts,
     explain_relation,
     fingerprint_hash,
@@ -20,6 +24,48 @@ from gni.events.fingerprint import (
     rapidfuzz_ratio,
     resolve_relation,
 )
+
+# Reliable identity differences that may hard-block a cluster join.
+# Diagnostic / background labels are intentionally excluded (UNKNOWN ≠ CONFLICT).
+_HARD_IDENTITY_CONFLICTS = frozenset(
+    {
+        "different_instance_markers",
+        "different_policy_instrument",
+        "different_official_reference",
+        "different_action_stage",
+        "different_event_time",
+        "different_target",
+        "different_object_instance",
+        "election_vs_reunification_statement",
+        # Actor/action only when both sides present and not soft-compatible;
+        # soft/text-only mismatches are handled separately with overlap guards.
+        "different_actor",
+        "different_action",
+    }
+)
+
+# Positive evidence that may authorize a partial card to *attach* to a complete cluster.
+_PARTIAL_ATTACH_PE = frozenset(
+    {
+        "shared_hard_news_outcome",
+        "near_duplicate_syndication",
+    }
+)
+
+
+def _facet_key(card: FingerprintCard) -> tuple[str, str, str, str, str]:
+    """Stable per-facet identity so multi-facet articles do not share one home slot."""
+    return (
+        card.article_id,
+        card.action_key or "",
+        (card.action_text or "")[:96],
+        (card.object_text or "")[:96],
+        (card.summary or "")[:96],
+    )
+
+
+def _hard_identity_conflicts(conflicts: Sequence[str] | None) -> list[str]:
+    return [c for c in (conflicts or []) if c in _HARD_IDENTITY_CONFLICTS]
 
 
 @dataclass
@@ -124,11 +170,23 @@ class FingerprintCluster:
         return max(self.cards, key=_identity_quality_key)
 
     def refresh_representative(self) -> None:
-        """Keep the highest-evidence card at index 0 for stable downstream reads."""
+        """Keep the highest-evidence card at index 0 for stable downstream reads.
+
+        Dedupes by article_id for persistence (one article → one event link) while
+        preferring the highest-quality facet when an article contributed multiple.
+        """
         if len(self.cards) <= 1:
             return
         best = self.representative
-        self.cards = [best] + [c for c in self.cards if c.article_id != best.article_id]
+        # Prefer best facet per article; drop weaker same-article facets from the cluster.
+        by_article: dict[str, FingerprintCard] = {best.article_id: best}
+        for c in self.cards:
+            if c.article_id == best.article_id:
+                continue
+            prev = by_article.get(c.article_id)
+            if prev is None or _identity_quality_key(c) > _identity_quality_key(prev):
+                by_article[c.article_id] = c
+        self.cards = [best] + [c for aid, c in by_article.items() if aid != best.article_id]
 
 
 def _identity_quality_key(card: FingerprintCard) -> tuple:
@@ -149,46 +207,53 @@ def _identity_quality_key(card: FingerprintCard) -> tuple:
 
 
 def _is_false_merge_pair(a: FingerprintCard, b: FingerprintCard) -> bool:
-    """Reject keyword/country-only false merges and explicit identity conflicts."""
+    """Reject keyword/country-only false merges and explicit identity conflicts.
+
+    Aligns with pairwise soft action pairs: VOTE↔APPROVE / DENY↔RESPOND must not be
+    re-vetoed here after explain_relation already accepted them. Missing keys are
+    UNKNOWN and never treated as hard key conflicts.
+    """
     conflicts = detect_explicit_instance_conflicts(a, b)
-    hard = {
-        "different_instance_markers",
-        "different_policy_instrument",
-        "different_official_reference",
-        "different_action_stage",
-        "different_event_time",
-        "different_target",
-        "different_object_instance",
-        "different_actor",
-        "different_action",
-    }
-    if any(c in hard for c in conflicts):
+    hard_hits = _hard_identity_conflicts(conflicts)
+    if hard_hits:
         # Actor/action conflicts with strong shared positive evidence may still be evaluated
         # by explain_relation; here we only hard-reject clear instance collisions.
-        if conflicts != ["different_actor"] and conflicts != ["different_action"]:
+        only_actor = hard_hits == ["different_actor"]
+        only_action = hard_hits == ["different_action"]
+        if not only_actor and not only_action:
             return True
-        if "different_actor" in conflicts or "different_action" in conflicts:
-            toks_a = set((a.object_key or "").split())
-            toks_b = set((b.object_key or "").split())
-            overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
-            if "different_actor" in conflicts and overlap < 0.5:
-                return True
-            if "different_action" in conflicts and overlap < 0.6:
-                return True
+        toks_a = set((a.object_key or "").split())
+        toks_b = set((b.object_key or "").split())
+        overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
+        if only_actor and overlap < 0.5:
+            return True
+        if only_action and overlap < 0.6:
+            return True
     if instance_markers_conflict(a.instance_markers, b.instance_markers):
         return True
-    if a.actor_key and b.actor_key and a.actor_key != b.actor_key:
+
+    actor_status = classify_field_compare(a.actor_key, b.actor_key)
+    if actor_status == CONFLICT:
         toks_a = set((a.object_key or "").split())
         toks_b = set((b.object_key or "").split())
         overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
         if overlap < 0.5:
             return True
-    if a.action_key and b.action_key and a.action_key != b.action_key:
+    elif actor_status == UNKNOWN:
+        pass  # missing actor key ≠ hard conflict
+
+    action_status = classify_field_compare(
+        a.action_key, b.action_key, soft_pairs=True
+    )
+    if action_status == CONFLICT:
         toks_a = set((a.object_key or "").split())
         toks_b = set((b.object_key or "").split())
         overlap = len(toks_a & toks_b) / max(len(toks_a | toks_b), 1)
         if overlap < 0.6:
             return True
+    elif action_status in {UNKNOWN} or action_keys_soft_compatible(a.action_key, b.action_key):
+        # UNKNOWN or soft-compatible (WEAK_MATCH) — do not raw-key veto.
+        pass
     return False
 
 
@@ -351,12 +416,14 @@ def _passes_bridge_check(
     if use_llm and rel_rep == "INSUFFICIENT":
         rel_rep, score_rep = resolve_relation(card, rep, use_llm=True, weights=weights)
 
-    if explained_rep.get("conflicts"):
+    # Only reliable identity differences block; UNKNOWN / diagnostic labels do not.
+    hard_vs_rep = _hard_identity_conflicts(explained_rep.get("conflicts"))
+    if hard_vs_rep:
         return False, {
             "reason": "identity_conflict_with_representative",
             "card": card.article_id,
             "rep": rep.article_id,
-            "conflicts": list(explained_rep.get("conflicts") or []),
+            "conflicts": hard_vs_rep,
             "decision_basis": explained_rep.get("decision_basis"),
         }
     pe_rep = set(explained_rep.get("positive_evidence") or [])
@@ -396,12 +463,13 @@ def _passes_bridge_check(
             continue
         explained_o = explain_relation(card, other, weights=weights)
         checked += 1
-        if explained_o.get("conflicts"):
+        hard_vs_member = _hard_identity_conflicts(explained_o.get("conflicts"))
+        if hard_vs_member:
             return False, {
                 "reason": "identity_conflict_with_member",
                 "card": card.article_id,
                 "member": other.article_id,
-                "conflicts": list(explained_o.get("conflicts") or []),
+                "conflicts": hard_vs_member,
                 "decision_basis": explained_o.get("decision_basis"),
             }
         rel_o = str(explained_o["decision"])
@@ -420,6 +488,70 @@ def _passes_bridge_check(
     return (agreements >= 2 or checked == 0), None
 
 
+def _try_attach_partial(
+    card: FingerprintCard,
+    clusters: list[FingerprintCluster],
+    candidate_cluster_idxs: Sequence[int],
+    *,
+    weights: MatchWeights | dict[str, float] | None,
+    index: RetrievalIndex,
+) -> int | None:
+    """Attach a partial card to an existing *complete* cluster when pairwise SAME is reliable.
+
+    Partials never authorize merges between two clusters and cannot be a bridge target
+    that pulls other cards in (callers skip partial-only reps).
+    """
+    for ci in candidate_cluster_idxs:
+        cl = clusters[ci]
+        rep = cl.representative
+        # Partials cannot attach to partial-only / incomplete reps (no independent merge auth).
+        if not rep.eligible_for_auto_merge:
+            continue
+        if not instance_markers_compatible(card.instance_markers, rep.instance_markers):
+            continue
+        if _is_false_merge_pair(card, rep):
+            continue
+        reasons = index.retrieval_reasons(card, rep)
+        explained = explain_relation(
+            card, rep, weights=weights, candidate_retrieval_reasons=reasons
+        )
+        if _hard_identity_conflicts(explained.get("conflicts")):
+            continue
+        pe = set(explained.get("positive_evidence") or [])
+        if explained.get("decision") != "SAME_EVENT":
+            continue
+        if not (pe & _PARTIAL_ATTACH_PE):
+            continue
+        # Score floor aligned with hard-news / near-dup bridge floors.
+        score = float(explained.get("confidence") or 0.0)
+        floor = 0.40 if "shared_hard_news_outcome" in pe else 0.68
+        if score < floor:
+            continue
+        # Confirm vs other complete members so a partial cannot soft-bridge incompatible bags.
+        ok_members = True
+        for other in cl.cards[:5]:
+            if other.article_id == rep.article_id:
+                continue
+            if other.completeness != "complete":
+                continue
+            explained_o = explain_relation(card, other, weights=weights)
+            if _hard_identity_conflicts(explained_o.get("conflicts")):
+                ok_members = False
+                break
+            if explained_o.get("decision") != "SAME_EVENT":
+                ok_members = False
+                break
+            if not explained_o.get("positive_evidence"):
+                ok_members = False
+                break
+        if not ok_members:
+            continue
+        cl.cards.append(card)
+        cl.refresh_representative()
+        return ci
+    return None
+
+
 def cluster_fingerprints(
     cards: list[FingerprintCard],
     *,
@@ -430,8 +562,10 @@ def cluster_fingerprints(
     """Greedy SAME_EVENT clustering with retrieval + identity anti-bridge guard.
 
     - insufficient / background cards are skipped (background is contextual only).
-    - partial cards are eligible for retrieval but never auto-merged into multi-card clusters.
+    - partial cards may *attach* to a complete cluster given reliable pairwise SAME
+      (hard-news / near-dup pe) but never independently authorize merges or bridge clusters.
     - complete cards may auto-merge only with positive-evidence SAME_EVENT + bridge checks.
+    - Multi-facet articles bind per-facet (not last-write-wins on article_id).
     - Same actor/action keys alone do NOT bypass retrieval; instance markers must agree.
     - Dual concrete identities in a candidate join produce a split proposal, not a merge.
     """
@@ -447,22 +581,16 @@ def cluster_fingerprints(
     ordered = sorted(cards, key=_order_key)
     index = RetrievalIndex.build(ordered)
     clusters: list[FingerprintCluster] = []
-    # article_id → cluster index for O(1) neighbor→cluster lookup
-    home: dict[str, int] = {}
+    # Per-facet home: avoids multi-facet article_id last-write-wins (C3).
+    facet_home: dict[tuple[str, str, str, str, str], int] = {}
 
     for card in ordered:
         if card.is_insufficient or card.is_background:
             continue
-        if not card.eligible_for_auto_merge:
-            # Partial: retrieval-visible singleton only — never auto-merge.
-            clusters.append(FingerprintCluster(cards=[card]))
-            home[card.article_id] = len(clusters) - 1
-            continue
 
         neighbors = index.retrieve(card, limit=retrieval_limit)
-        placed = False
 
-        def _neighbor_rank(n: FingerprintCard) -> tuple[int, str]:
+        def _neighbor_rank(n: FingerprintCard) -> tuple[int, int, str]:
             shared = instance_markers_shared(card.instance_markers, n.instance_markers)
             labeled = 1 if any(not s.startswith("n:") for s in shared) else 0
             any_shared = 1 if shared else 0
@@ -471,12 +599,30 @@ def cluster_fingerprints(
         candidate_cluster_idxs: list[int] = []
         seen_cl: set[int] = set()
         for n in sorted(neighbors, key=_neighbor_rank):
-            ci = home.get(n.article_id)
+            # Bind to the cluster of *this* neighbor facet, not article_id last-write.
+            ci = facet_home.get(_facet_key(n))
             if ci is None or ci in seen_cl:
                 continue
             seen_cl.add(ci)
             candidate_cluster_idxs.append(ci)
 
+        if not card.eligible_for_auto_merge:
+            # C1: attach-only path for partials with reliable pairwise SAME.
+            attached = _try_attach_partial(
+                card,
+                clusters,
+                candidate_cluster_idxs,
+                weights=weights,
+                index=index,
+            )
+            if attached is not None:
+                facet_home[_facet_key(card)] = attached
+            else:
+                clusters.append(FingerprintCluster(cards=[card]))
+                facet_home[_facet_key(card)] = len(clusters) - 1
+            continue
+
+        placed = False
         for ci in candidate_cluster_idxs:
             cl = clusters[ci]
             rep = cl.representative
@@ -498,12 +644,12 @@ def cluster_fingerprints(
             if ok:
                 cl.cards.append(card)
                 cl.refresh_representative()
-                home[card.article_id] = ci
+                facet_home[_facet_key(card)] = ci
                 placed = True
                 break
         if not placed:
             clusters.append(FingerprintCluster(cards=[card]))
-            home[card.article_id] = len(clusters) - 1
+            facet_home[_facet_key(card)] = len(clusters) - 1
 
     for cl in clusters:
         cl.refresh_representative()

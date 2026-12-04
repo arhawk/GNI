@@ -193,6 +193,13 @@ DEFAULT_MATCH_WEIGHTS: dict[str, float] = {
 Completeness = str  # complete | partial | insufficient | background
 Relation = str  # SAME_EVENT | RELATED_SUB_EVENT | SAME_TOPIC_DIFFERENT_EVENT | UNRELATED | INSUFFICIENT
 
+# Field-level identity compare statuses (P1). Missing/unknown must not auto-upgrade to CONFLICT.
+MATCH = "MATCH"
+CONFLICT = "CONFLICT"
+UNKNOWN = "UNKNOWN"
+WEAK_MATCH = "WEAK_MATCH"
+FieldCompareStatus = str  # MATCH | CONFLICT | UNKNOWN | WEAK_MATCH
+
 CANDIDATE_SCHEMA_VERSION = "event_fingerprint_v0.2"
 
 
@@ -804,6 +811,34 @@ _SOFT_ACTION_KEY_PAIRS = frozenset(
         frozenset({"DENY", "RESPOND"}),
     }
 )
+SOFT_ACTION_KEY_PAIRS = _SOFT_ACTION_KEY_PAIRS
+
+
+def classify_field_compare(
+    left: str | None,
+    right: str | None,
+    *,
+    soft_pairs: bool = False,
+    soft_pair_set: frozenset[frozenset[str]] | None = None,
+) -> FieldCompareStatus:
+    """Compare two identity field values. Missing either side is UNKNOWN, never CONFLICT."""
+    if not left and not right:
+        return UNKNOWN
+    if not left or not right:
+        return UNKNOWN
+    if left == right:
+        return MATCH
+    if soft_pairs:
+        pairs = soft_pair_set if soft_pair_set is not None else _SOFT_ACTION_KEY_PAIRS
+        if frozenset({left, right}) in pairs:
+            return WEAK_MATCH
+    return CONFLICT
+
+
+def action_keys_soft_compatible(a_key: str | None, b_key: str | None) -> bool:
+    """True when action keys are equal or a trusted soft pair (VOTE↔APPROVE, DENY↔RESPOND)."""
+    status = classify_field_compare(a_key, b_key, soft_pairs=True)
+    return status in {MATCH, WEAK_MATCH}
 
 
 def _action_similarity(a: FingerprintCard, b: FingerprintCard) -> tuple[float, bool]:
