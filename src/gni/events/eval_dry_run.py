@@ -25,9 +25,15 @@ from gni.events.extract import (
     maybe_augment_hard_news_title_cards,
     persist_candidates,
 )
-from gni.events.fingerprint import FingerprintCard, rule_relation
+from gni.events.fingerprint import FingerprintCard, explain_relation, rule_relation
 from gni.events.llm_usage import get_usage, reset_usage
-from gni.events.match import FingerprintCluster, cluster_fingerprints, pairwise_relations
+from gni.events.match import (
+    FingerprintCluster,
+    RetrievalIndex,
+    cluster_fingerprints,
+    facet_id,
+    pairwise_relations,
+)
 from gni.infrastructure.models import (
     Article,
     ArticleAnalysis,
@@ -46,10 +52,14 @@ T0 = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 
 @dataclass
 class GoldPair:
+    """Article-level gold label. Optional facet ids enable facet-primary scoring."""
+
     a: str
     b: str
     should_link: bool
     reason: str
+    facet_a: str | None = None
+    facet_b: str | None = None
 
 
 @dataclass
@@ -64,6 +74,7 @@ def _pair_key(a: str, b: str) -> tuple[str, str]:
 
 
 def clusters_to_pairs(clusters: Sequence[FingerprintCluster]) -> set[tuple[str, str]]:
+    """Article-level projection: unique article_id co-membership pairs."""
     pairs: set[tuple[str, str]] = set()
     for cl in clusters:
         ids = cl.article_ids
@@ -71,6 +82,51 @@ def clusters_to_pairs(clusters: Sequence[FingerprintCluster]) -> set[tuple[str, 
             for j in range(i + 1, len(ids)):
                 pairs.add(_pair_key(ids[i], ids[j]))
     return pairs
+
+
+def clusters_to_facet_pairs(clusters: Sequence[FingerprintCluster]) -> set[tuple[str, str]]:
+    """Facet-level co-membership pairs (stable facet_id), including same-article facets."""
+    pairs: set[tuple[str, str]] = set()
+    for cl in clusters:
+        fids = [facet_id(c) for c in cl.cards]
+        for i in range(len(fids)):
+            for j in range(i + 1, len(fids)):
+                pairs.add(_pair_key(fids[i], fids[j]))
+    return pairs
+
+
+def _metric(
+    *,
+    name: str,
+    numerator: int | float | None,
+    denominator: int | float | None,
+    definition: str,
+    source: str,
+    value: float | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """One metric with explicit numerator / denominator / source / definition."""
+    if value is None:
+        if numerator is None or denominator is None or not denominator:
+            value = None
+        else:
+            value = float(numerator) / float(denominator)
+    if status is None:
+        if denominator is None:
+            status = "not_evaluated"
+        elif not denominator:
+            status = "insufficient_sample"
+        else:
+            status = "evaluated"
+    return {
+        "name": name,
+        "value": value,
+        "numerator": numerator,
+        "denominator": denominator,
+        "source": source,
+        "definition": definition,
+        "status": status,
+    }
 
 
 def baseline_pairs_from_db(session: Session, article_ids: set[str] | None = None) -> set[tuple[str, str]]:
@@ -814,51 +870,538 @@ def _completeness_distribution(cards: Sequence[FingerprintCard]) -> dict[str, in
     return dict(Counter(c.completeness for c in cards))
 
 
-def _manual_precision(
-    proposed_pairs: set[tuple[str, str]],
-    gold: Sequence[GoldPair],
+def _confusion_rates(
+    *,
+    tp: int,
+    fp: int,
+    tn: int,
+    fn: int,
 ) -> dict[str, Any]:
-    """Score proposed SAME_EVENT pairs against gold labels (synthetic or hand-checked)."""
-    gold_pos = {_pair_key(g.a, g.b) for g in gold if g.should_link}
-    gold_neg = {_pair_key(g.a, g.b) for g in gold if not g.should_link}
-    # Only evaluate pairs that appear in gold (manual/checked sample).
+    """Confusion-derived rates; missing denom → null (never coerce to 0)."""
+    prec_den = tp + fp
+    rec_den = tp + fn
+    precision = (tp / prec_den) if prec_den else None
+    recall = (tp / rec_den) if rec_den else None
+    fmr = (fp / prec_den) if prec_den else None
+    fsr = (fn / rec_den) if rec_den else None
+    if prec_den == 0 and rec_den == 0:
+        status = "insufficient_sample" if (tp + fp + tn + fn) == 0 else "insufficient_sample"
+    elif prec_den == 0 or rec_den == 0:
+        status = "insufficient_sample"
+    else:
+        status = "evaluated"
+    return {
+        "tp": tp,
+        "fp": fp,
+        "tn": tn,
+        "fn": fn,
+        "precision": precision,
+        "recall": recall,
+        "false_merge_rate": fmr,
+        "false_split_rate": fsr,
+        "precision_numerator": tp,
+        "precision_denominator": prec_den if prec_den else None,
+        "recall_numerator": tp,
+        "recall_denominator": rec_den if rec_den else None,
+        "status": status,
+    }
+
+
+def _score_predicted_vs_gold(
+    predicted: set[tuple[str, str]],
+    gold_pos: set[tuple[str, str]],
+    gold_neg: set[tuple[str, str]],
+    *,
+    gold_reasons: dict[tuple[str, str], str] | None = None,
+) -> dict[str, Any]:
+    """Score a predicted pair set against gold pos/neg (checked pairs only)."""
+    reasons = gold_reasons or {}
     checked = gold_pos | gold_neg
     tp = fp = tn = fn = 0
     false_merges: list[dict[str, str]] = []
     false_splits: list[dict[str, str]] = []
     for pair in checked:
-        predicted = pair in proposed_pairs
+        is_pred = pair in predicted
         should = pair in gold_pos
-        if predicted and should:
+        if is_pred and should:
             tp += 1
-        elif predicted and not should:
+        elif is_pred and not should:
             fp += 1
-            reason = next((g.reason for g in gold if _pair_key(g.a, g.b) == pair), "")
-            false_merges.append({"a": pair[0], "b": pair[1], "reason": reason})
-        elif (not predicted) and should:
+            false_merges.append(
+                {"a": pair[0], "b": pair[1], "reason": reasons.get(pair, "")}
+            )
+        elif (not is_pred) and should:
             fn += 1
-            reason = next((g.reason for g in gold if _pair_key(g.a, g.b) == pair), "")
-            false_splits.append({"a": pair[0], "b": pair[1], "reason": reason})
+            false_splits.append(
+                {"a": pair[0], "b": pair[1], "reason": reasons.get(pair, "")}
+            )
         else:
             tn += 1
-    precision = tp / (tp + fp) if (tp + fp) else None
-    recall = tp / (tp + fn) if (tp + fn) else None
+    rates = _confusion_rates(tp=tp, fp=fp, tn=tn, fn=fn)
+    rates["sample_size_pairs"] = len(checked)
+    rates["false_merge_examples"] = false_merges[:10]
+    rates["false_split_examples"] = false_splits[:10]
+    return rates
+
+
+def _manual_precision(
+    proposed_pairs: set[tuple[str, str]],
+    gold: Sequence[GoldPair],
+) -> dict[str, Any]:
+    """Backward-compatible cluster/article gold score with null-safe rates.
+
+    Prefer :func:`evaluate_linking_layers` for retrieval / pairwise / cluster separation.
+    """
+    if not gold:
+        return {
+            "sample_size_pairs": 0,
+            "method": "No gold labels provided.",
+            "status": "not_evaluated",
+            "tp": 0,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "linking_precision": None,
+            "linking_recall": None,
+            "false_merge_rate": None,
+            "false_split_rate": None,
+            "false_merge_examples": [],
+            "false_split_examples": [],
+            "precision_numerator": None,
+            "precision_denominator": None,
+            "recall_numerator": None,
+            "recall_denominator": None,
+        }
+
+    gold_pos = {_pair_key(g.a, g.b) for g in gold if g.should_link}
+    gold_neg = {_pair_key(g.a, g.b) for g in gold if not g.should_link}
+    reasons = {_pair_key(g.a, g.b): g.reason for g in gold}
+    scored = _score_predicted_vs_gold(
+        proposed_pairs, gold_pos, gold_neg, gold_reasons=reasons
+    )
+    status = scored["status"]
+    if scored["sample_size_pairs"] == 0:
+        status = "not_evaluated"
     return {
-        "sample_size_pairs": len(checked),
+        "sample_size_pairs": scored["sample_size_pairs"],
         "method": (
-            "Gold labels embedded in synthetic stratified corpus "
-            "(true-merge / false-merge traps). Not a full 500-article human review."
+            "Gold labels (synthetic traps and/or human-reviewed pairs). "
+            "Rates are null when numerator/denominator is unavailable — never coerced to 0."
         ),
-        "tp": tp,
-        "fp": fp,
-        "tn": tn,
-        "fn": fn,
-        "linking_precision": precision,
-        "linking_recall": recall,
-        "false_merge_rate": (fp / (tp + fp)) if (tp + fp) else 0.0,
-        "false_split_rate": (fn / (tp + fn)) if (tp + fn) else 0.0,
-        "false_merge_examples": false_merges[:10],
-        "false_split_examples": false_splits[:10],
+        "status": status,
+        "tp": scored["tp"],
+        "fp": scored["fp"],
+        "tn": scored["tn"],
+        "fn": scored["fn"],
+        "linking_precision": scored["precision"],
+        "linking_recall": scored["recall"],
+        "false_merge_rate": scored["false_merge_rate"],
+        "false_split_rate": scored["false_split_rate"],
+        "false_merge_examples": scored["false_merge_examples"],
+        "false_split_examples": scored["false_split_examples"],
+        "precision_numerator": scored["precision_numerator"],
+        "precision_denominator": scored["precision_denominator"],
+        "recall_numerator": scored["recall_numerator"],
+        "recall_denominator": scored["recall_denominator"],
+    }
+
+
+def _article_pair_retrieval_and_pairwise(
+    cards: Sequence[FingerprintCard],
+    *,
+    retrieval_limit: int = 20,
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]], dict[tuple[str, str], dict[str, Any]]]:
+    """Build retrieved article pairs + SAME_EVENT pairwise decisions (article projection).
+
+    Same-article facet neighbors are ignored for article-pair metrics.
+    """
+    index = RetrievalIndex.build(cards)
+    by_article: dict[str, list[FingerprintCard]] = defaultdict(list)
+    for c in cards:
+        by_article[c.article_id].append(c)
+
+    retrieved: set[tuple[str, str]] = set()
+    same_event: set[tuple[str, str]] = set()
+    decisions: dict[tuple[str, str], dict[str, Any]] = {}
+
+    for card in cards:
+        if not card.eligible_for_retrieval:
+            continue
+        for other in index.retrieve(card, limit=retrieval_limit):
+            if other.article_id == card.article_id:
+                continue
+            pair = _pair_key(card.article_id, other.article_id)
+            retrieved.add(pair)
+            if pair in decisions:
+                continue
+            explained = explain_relation(
+                card,
+                other,
+                candidate_retrieval_reasons=index.retrieval_reasons(card, other),
+            )
+            decisions[pair] = explained
+            if explained.get("decision") == "SAME_EVENT":
+                same_event.add(pair)
+    return retrieved, same_event, decisions
+
+
+def _facet_pair_retrieval_and_pairwise(
+    cards: Sequence[FingerprintCard],
+    *,
+    retrieval_limit: int = 20,
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """Facet-level retrieved pairs + SAME_EVENT pairwise decisions."""
+    index = RetrievalIndex.build(cards)
+    retrieved: set[tuple[str, str]] = set()
+    same_event: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()
+    for card in cards:
+        if not card.eligible_for_retrieval:
+            continue
+        fid = facet_id(card)
+        for other in index.retrieve(card, limit=retrieval_limit):
+            oid = facet_id(other)
+            if oid == fid:
+                continue
+            pair = _pair_key(fid, oid)
+            retrieved.add(pair)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            explained = explain_relation(
+                card,
+                other,
+                candidate_retrieval_reasons=index.retrieval_reasons(card, other),
+            )
+            if explained.get("decision") == "SAME_EVENT":
+                same_event.add(pair)
+    return retrieved, same_event
+
+
+def evaluate_linking_layers(
+    *,
+    gold: Sequence[GoldPair],
+    proposed_article_pairs: set[tuple[str, str]],
+    proposed_facet_pairs: set[tuple[str, str]],
+    cards: Sequence[FingerprintCard],
+    retrieval_limit: int = 20,
+) -> dict[str, Any]:
+    """Layered eval: retrieval recall → pairwise (conditional) → cluster P/R.
+
+    Gold article pairs that retrieval missed still count toward retrieval recall and
+    cluster FN; pairwise P/R is conditional on retrieval so identity errors are not
+    conflated with retrieval misses.
+    """
+    if not gold:
+        empty = _manual_precision(set(), [])
+        return {
+            "status": "not_evaluated",
+            "identity_level": {
+                "primary": "facet",
+                "article_projection": "derived from facet co-membership / article ids",
+            },
+            "legacy_cluster_article": empty,
+            "layers": {},
+            "metrics": [],
+        }
+
+    gold_pos = {_pair_key(g.a, g.b) for g in gold if g.should_link}
+    gold_neg = {_pair_key(g.a, g.b) for g in gold if not g.should_link}
+    reasons = {_pair_key(g.a, g.b): g.reason for g in gold}
+    checked = gold_pos | gold_neg
+
+    retrieved_art, pairwise_same_art, _ = _article_pair_retrieval_and_pairwise(
+        cards, retrieval_limit=retrieval_limit
+    )
+    retrieved_facet, pairwise_same_facet = _facet_pair_retrieval_and_pairwise(
+        cards, retrieval_limit=retrieval_limit
+    )
+
+    # --- Candidate retrieval recall (gold positives only) ---
+    retrieved_pos = gold_pos & retrieved_art
+    retrieval_misses = sorted(gold_pos - retrieved_art)
+    retrieval_recall_den = len(gold_pos)
+    retrieval_block = {
+        "definition": (
+            "Share of gold-positive article pairs for which at least one facet of A "
+            "retrieved at least one facet of B (or vice versa)."
+        ),
+        "source": "RetrievalIndex.retrieve over FingerprintCards; gold should_link pairs",
+        "numerator": len(retrieved_pos),
+        "denominator": retrieval_recall_den if retrieval_recall_den else None,
+        "value": (len(retrieved_pos) / retrieval_recall_den) if retrieval_recall_den else None,
+        "status": (
+            "evaluated"
+            if retrieval_recall_den
+            else ("not_evaluated" if not checked else "insufficient_sample")
+        ),
+        "retrieval_miss_count": len(retrieval_misses),
+        "retrieval_miss_examples": [
+            {"a": a, "b": b, "reason": reasons.get((a, b), "")}
+            for a, b in retrieval_misses[:10]
+        ],
+    }
+
+    # --- Pairwise P/R conditional on retrieval ---
+    # Gold pairs that were never retrieved are excluded from this denom (counted above).
+    cond_pos = gold_pos & retrieved_art
+    cond_neg = gold_neg & retrieved_art
+    pairwise_cond = _score_predicted_vs_gold(
+        pairwise_same_art, cond_pos, cond_neg, gold_reasons=reasons
+    )
+    pairwise_cond["definition"] = (
+        "Pairwise SAME_EVENT precision/recall among gold pairs that candidate retrieval "
+        "returned. Retrieval misses are excluded here and reported under retrieval recall."
+    )
+    pairwise_cond["source"] = (
+        "explain_relation on retrieved facet neighbors, projected to article pairs"
+    )
+    pairwise_cond["identity_level"] = "article_projection"
+
+    # Also score ALL gold pairs for pairwise, treating retrieval misses as FN — diagnostic.
+    pairwise_all_pred = set(pairwise_same_art)
+    # Gold pos not retrieved cannot be SAME_EVENT under retrieval-gated pairwise.
+    pairwise_all = _score_predicted_vs_gold(
+        pairwise_all_pred, gold_pos, gold_neg, gold_reasons=reasons
+    )
+    pairwise_all["definition"] = (
+        "Pairwise SAME_EVENT vs all gold pairs; retrieval misses count as false splits. "
+        "Use alongside retrieval recall to separate miss types."
+    )
+    pairwise_all["source"] = pairwise_cond["source"]
+    pairwise_all["identity_level"] = "article_projection"
+    pairwise_all["retrieval_miss_as_fn"] = len(gold_pos - retrieved_art)
+
+    # --- Cluster-level P/R (all gold; article projection) ---
+    cluster_article = _score_predicted_vs_gold(
+        proposed_article_pairs, gold_pos, gold_neg, gold_reasons=reasons
+    )
+    cluster_article["definition"] = (
+        "Co-membership in a proposed auto-merge cluster (article_id projection). "
+        "Includes gold pairs even when retrieval missed them (those appear as FN)."
+    )
+    cluster_article["source"] = "clusters_to_pairs(proposed_clusters) vs gold article pairs"
+    cluster_article["identity_level"] = "article_projection"
+
+    # Facet-level cluster metrics when gold carries facet ids; else report proposed counts only.
+    facet_gold = [g for g in gold if g.facet_a and g.facet_b]
+    if facet_gold:
+        f_pos = {
+            _pair_key(g.facet_a, g.facet_b)  # type: ignore[arg-type]
+            for g in facet_gold
+            if g.should_link
+        }
+        f_neg = {
+            _pair_key(g.facet_a, g.facet_b)  # type: ignore[arg-type]
+            for g in facet_gold
+            if not g.should_link
+        }
+        f_reasons = {
+            _pair_key(g.facet_a, g.facet_b): g.reason  # type: ignore[arg-type]
+            for g in facet_gold
+        }
+        cluster_facet = _score_predicted_vs_gold(
+            proposed_facet_pairs, f_pos, f_neg, gold_reasons=f_reasons
+        )
+        cluster_facet["definition"] = (
+            "Co-membership in a proposed cluster using stable facet_id pair identity."
+        )
+        cluster_facet["source"] = "clusters_to_facet_pairs vs gold facet pairs"
+        cluster_facet["identity_level"] = "facet"
+        pairwise_facet_cond = _score_predicted_vs_gold(
+            pairwise_same_facet,
+            f_pos & retrieved_facet,
+            f_neg & retrieved_facet,
+            gold_reasons=f_reasons,
+        )
+        pairwise_facet_cond["definition"] = (
+            "Facet-level pairwise SAME_EVENT among retrieved gold facet pairs."
+        )
+        pairwise_facet_cond["source"] = "explain_relation on retrieved facet neighbors"
+        pairwise_facet_cond["identity_level"] = "facet"
+    else:
+        cluster_facet = {
+            "status": "not_evaluated",
+            "sample_size_pairs": 0,
+            "identity_level": "facet",
+            "definition": (
+                "Facet-level cluster P/R requires gold facet_a/facet_b. "
+                "Article-level gold is preserved; facet metrics report proposed pair counts only."
+            ),
+            "source": "gold without facet ids",
+            "proposed_facet_pair_count": len(proposed_facet_pairs),
+            "precision": None,
+            "recall": None,
+            "false_merge_rate": None,
+            "false_split_rate": None,
+        }
+        pairwise_facet_cond = {
+            "status": "not_evaluated",
+            "sample_size_pairs": 0,
+            "identity_level": "facet",
+            "precision": None,
+            "recall": None,
+            "false_merge_rate": None,
+            "false_split_rate": None,
+            "proposed_retrieved_facet_same_event": len(pairwise_same_facet),
+            "proposed_retrieved_facet_pairs": len(retrieved_facet),
+        }
+
+    legacy = _manual_precision(proposed_article_pairs, gold)
+
+    # Flat metric list (every rate with num/denom/source/definition).
+    metrics_list = [
+        _metric(
+            name="candidate_retrieval_recall",
+            numerator=retrieval_block["numerator"],
+            denominator=retrieval_block["denominator"],
+            value=retrieval_block["value"],
+            definition=retrieval_block["definition"],
+            source=retrieval_block["source"],
+            status=retrieval_block["status"],
+        ),
+        _metric(
+            name="pairwise_precision_conditional_on_retrieval",
+            numerator=pairwise_cond["precision_numerator"],
+            denominator=pairwise_cond["precision_denominator"],
+            value=pairwise_cond["precision"],
+            definition=pairwise_cond["definition"] + " (precision)",
+            source=pairwise_cond["source"],
+            status=(
+                "evaluated"
+                if pairwise_cond["precision_denominator"]
+                else (
+                    "not_evaluated"
+                    if not (cond_pos | cond_neg)
+                    else "insufficient_sample"
+                )
+            ),
+        ),
+        _metric(
+            name="pairwise_recall_conditional_on_retrieval",
+            numerator=pairwise_cond["recall_numerator"],
+            denominator=pairwise_cond["recall_denominator"],
+            value=pairwise_cond["recall"],
+            definition=pairwise_cond["definition"] + " (recall)",
+            source=pairwise_cond["source"],
+            status=(
+                "evaluated"
+                if pairwise_cond["recall_denominator"]
+                else (
+                    "not_evaluated"
+                    if not (cond_pos | cond_neg)
+                    else "insufficient_sample"
+                )
+            ),
+        ),
+        _metric(
+            name="cluster_precision_article",
+            numerator=cluster_article["precision_numerator"],
+            denominator=cluster_article["precision_denominator"],
+            value=cluster_article["precision"],
+            definition=cluster_article["definition"] + " (precision)",
+            source=cluster_article["source"],
+            status=(
+                "evaluated"
+                if cluster_article["precision_denominator"]
+                else (
+                    "not_evaluated"
+                    if not checked
+                    else "insufficient_sample"
+                )
+            ),
+        ),
+        _metric(
+            name="cluster_recall_article",
+            numerator=cluster_article["recall_numerator"],
+            denominator=cluster_article["recall_denominator"],
+            value=cluster_article["recall"],
+            definition=cluster_article["definition"] + " (recall)",
+            source=cluster_article["source"],
+            status=(
+                "evaluated"
+                if cluster_article["recall_denominator"]
+                else (
+                    "not_evaluated"
+                    if not checked
+                    else "insufficient_sample"
+                )
+            ),
+        ),
+        _metric(
+            name="cluster_false_merge_rate_article",
+            numerator=cluster_article["fp"],
+            denominator=cluster_article["precision_denominator"],
+            value=cluster_article["false_merge_rate"],
+            definition="FP / (TP+FP) on cluster article projection; null if no predicted gold pairs.",
+            source=cluster_article["source"],
+            status=(
+                "evaluated"
+                if cluster_article["precision_denominator"]
+                else (
+                    "not_evaluated"
+                    if not checked
+                    else "insufficient_sample"
+                )
+            ),
+        ),
+        _metric(
+            name="cluster_false_split_rate_article",
+            numerator=cluster_article["fn"],
+            denominator=cluster_article["recall_denominator"],
+            value=cluster_article["false_split_rate"],
+            definition="FN / (TP+FN) on cluster article projection; null if no gold positives.",
+            source=cluster_article["source"],
+            status=(
+                "evaluated"
+                if cluster_article["recall_denominator"]
+                else (
+                    "not_evaluated"
+                    if not checked
+                    else "insufficient_sample"
+                )
+            ),
+        ),
+    ]
+
+    overall_status = "evaluated" if checked else "not_evaluated"
+    if checked and all(
+        m.get("status") == "insufficient_sample"
+        for m in metrics_list
+        if m["name"].startswith("cluster_")
+    ):
+        overall_status = "insufficient_sample"
+
+    return {
+        "status": overall_status,
+        "gold_pair_count": len(checked),
+        "gold_positive_count": len(gold_pos),
+        "gold_negative_count": len(gold_neg),
+        "identity_level": {
+            "primary": "facet",
+            "article_projection": (
+                "Article pairs are the projection of facet co-membership "
+                "(unique article_id pairs). Existing ~article gold labels keep original denominators."
+            ),
+        },
+        "legacy_cluster_article": legacy,
+        "layers": {
+            "candidate_retrieval": retrieval_block,
+            "pairwise_conditional_on_retrieval": pairwise_cond,
+            "pairwise_all_gold_retrieval_miss_as_fn": pairwise_all,
+            "cluster_article": cluster_article,
+            "cluster_facet": cluster_facet,
+            "pairwise_facet_conditional_on_retrieval": pairwise_facet_cond,
+        },
+        "metrics": metrics_list,
+        "proposed_counts": {
+            "article_pairs": len(proposed_article_pairs),
+            "facet_pairs": len(proposed_facet_pairs),
+            "retrieved_article_pairs": len(retrieved_art),
+            "pairwise_same_event_article_pairs": len(pairwise_same_art),
+            "retrieved_facet_pairs": len(retrieved_facet),
+            "pairwise_same_event_facet_pairs": len(pairwise_same_facet),
+        },
     }
 
 
@@ -935,6 +1478,7 @@ def run_dry_run_evaluation(
         c for c in det_clusters if c.cards and c.representative.eligible_for_auto_merge
     ]
     proposed_pairs = clusters_to_pairs(proposed_clusters)
+    proposed_facet_pairs = clusters_to_facet_pairs(proposed_clusters)
     # Step D diagnostics: pairwise decisions with positive_evidence / conflicts / basis.
     pair_diagnostics = pairwise_relations(cards, use_llm=False)
     decision_rows = [
@@ -986,8 +1530,11 @@ def run_dry_run_evaluation(
     extraction_coverage = len(articles_with_cards) / max(len(articles), 1)
     actor_key_cov = sum(1 for c in cards if c.actor_key) / max(len(cards), 1)
     action_key_cov = sum(1 for c in cards if c.action_key) / max(len(cards), 1)
+    # Articles that appear in ≥1 proposed multi-article pair (NOT linking precision).
     linked_articles = {aid for pair in proposed_pairs for aid in pair}
-    linking_rate = len(linked_articles) / max(len(articles_with_cards), 1)
+    linking_rate_num = len(linked_articles)
+    linking_rate_den = len(articles_with_cards)
+    linking_rate = linking_rate_num / max(linking_rate_den, 1)
 
     usage = get_usage().as_dict()
     usage = {
@@ -998,7 +1545,14 @@ def run_dry_run_evaluation(
         "notes": ["deterministic_dry_run"],
     }
 
-    precision_block = _manual_precision(proposed_pairs, gold_pairs or [])
+    gold_list = list(gold_pairs or [])
+    precision_block = _manual_precision(proposed_pairs, gold_list)
+    linking_layers = evaluate_linking_layers(
+        gold=gold_list,
+        proposed_article_pairs=proposed_pairs,
+        proposed_facet_pairs=proposed_facet_pairs,
+        cards=cards,
+    )
 
     # Concrete examples for report
     false_merge_examples = precision_block.get("false_merge_examples") or []
@@ -1014,6 +1568,20 @@ def run_dry_run_evaluation(
         if aid in aid_set:
             for t in tags:
                 strata_counts[t] += 1
+
+    multi_article_link_coverage = _metric(
+        name="multi_article_link_coverage",
+        numerator=linking_rate_num,
+        denominator=linking_rate_den if linking_rate_den else None,
+        value=round(linking_rate, 4) if linking_rate_den else None,
+        definition=(
+            "Share of articles (with ≥1 fingerprint card) that appear in at least one "
+            "proposed multi-article cluster pair. This is coverage / linking activity — "
+            "NOT precision. Alias retained as event_linking_rate for backward compatibility."
+        ),
+        source="proposed_pairs article endpoints / articles_with_cards",
+        status="evaluated" if linking_rate_den else "insufficient_sample",
+    )
 
     report = {
         "status": "ok",
@@ -1038,6 +1606,7 @@ def run_dry_run_evaluation(
             "cluster_count": len(proposed_clusters),
             "multi_article_clusters": sum(1 for c in proposed_clusters if len(c.article_ids) >= 2),
             "pair_count": len(proposed_pairs),
+            "facet_pair_count": len(proposed_facet_pairs),
             "unresolved_card_count": len(unresolved),
         },
         "delta": {
@@ -1053,11 +1622,48 @@ def run_dry_run_evaluation(
         },
         "metrics": {
             "candidate_extraction_coverage": round(extraction_coverage, 4),
+            "candidate_extraction_coverage_detail": _metric(
+                name="candidate_extraction_coverage",
+                numerator=len(articles_with_cards),
+                denominator=len(articles) if articles else None,
+                value=round(extraction_coverage, 4) if articles else None,
+                definition="Articles with ≥1 fingerprint card / articles in sample.",
+                source="cards_for_articles",
+            ),
             "completeness_distribution": _completeness_distribution(cards),
             "actor_key_coverage": round(actor_key_cov, 4),
+            "actor_key_coverage_detail": _metric(
+                name="actor_key_coverage",
+                numerator=sum(1 for c in cards if c.actor_key),
+                denominator=len(cards) if cards else None,
+                value=round(actor_key_cov, 4) if cards else None,
+                definition="Cards with non-null actor_key / all cards.",
+                source="FingerprintCard.actor_key",
+            ),
             "action_key_coverage": round(action_key_cov, 4),
-            "event_linking_rate": round(linking_rate, 4),
+            "action_key_coverage_detail": _metric(
+                name="action_key_coverage",
+                numerator=sum(1 for c in cards if c.action_key),
+                denominator=len(cards) if cards else None,
+                value=round(action_key_cov, 4) if cards else None,
+                definition="Cards with non-null action_key / all cards.",
+                source="FingerprintCard.action_key",
+            ),
+            # Alias: coverage metric, not precision. Prefer multi_article_link_coverage.
+            "event_linking_rate": round(linking_rate, 4) if linking_rate_den else None,
+            "multi_article_link_coverage": multi_article_link_coverage,
             "unresolved_candidate_rate": round(len(unresolved) / max(len(cards), 1), 4),
+            "unresolved_candidate_rate_detail": _metric(
+                name="unresolved_candidate_rate",
+                numerator=len(unresolved),
+                denominator=len(cards) if cards else None,
+                value=round(len(unresolved) / max(len(cards), 1), 4) if cards else None,
+                definition=(
+                    "Cards that are partial/insufficient/background or retrieval-eligible "
+                    "but not auto-merge-eligible / all cards."
+                ),
+                source="run_dry_run_evaluation unresolved filter",
+            ),
             "candidate_extraction_duplicate_rate": round(
                 total_extra / max(len(cand_rows), 1), 4
             ),
@@ -1065,6 +1671,7 @@ def run_dry_run_evaluation(
             "additional_llm_calls": 0,
             "additional_llm_tokens": 0,
             "linking_precision_manual": precision_block,
+            "linking_layers": linking_layers,
             "false_merge_rate": precision_block.get("false_merge_rate"),
             "false_split_rate": precision_block.get("false_split_rate"),
         },
@@ -1089,9 +1696,11 @@ def run_dry_run_evaluation(
         "go_no_go_hints": {
             "precision": precision_block.get("linking_precision"),
             "false_merge_rate": precision_block.get("false_merge_rate"),
+            "linking_layers_status": linking_layers.get("status"),
             "note": (
                 "Phase D should enable production deterministic linking only after reviewing "
-                "precision and false merges on real DB data."
+                "precision and false merges on real DB data. "
+                "Do not treat event_linking_rate / multi_article_link_coverage as precision."
             ),
         },
     }
