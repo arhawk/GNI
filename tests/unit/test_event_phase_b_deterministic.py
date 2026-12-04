@@ -1152,6 +1152,146 @@ def test_recall_shared_named_meeting_week_wrap():
     assert "shared_named_meeting" in explained["positive_evidence"]
 
 
+def test_airport_greeting_coextracted_meet_does_not_merge_summit_package():
+    """Regression: a630c4fb co-extracted MEET facet must not SAME_EVENT summit packages.
+
+    Article title is airport greeting; secondary card action_key=MEET with summit
+    agenda text previously fired shared_named_meeting (object=0 did not block).
+    """
+    airport_meet_facet = FingerprintCard(
+        article_id="a630c4fb-6178-47a5-b4ec-43bc521fd95a",
+        actor="Xi Jinping, Donald Trump, Vladimir Putin",
+        action="expected to hold summit",
+        object="nuclear arms control, Iran, Ukraine, trade, AI chips",
+        summary=(
+            "The three leaders are expected to hold a summit on Thursday to discuss "
+            "nuclear arms control, Iran, Ukraine, trade, and AI chips."
+        ),
+        published_at=datetime(2026, 11, 18, 11, 39, 28, tzinfo=timezone.utc),
+        confidence=0.7,
+        evidence={
+            "title": "Xi Jinping breaks protocol to greet and hug Trump at China airport",
+            "event_relation": "new_event_candidate",
+        },
+        llm_action_key="MEET",
+        qualifiers={"event_relation": "new_event_candidate"},
+    )
+    summit_agenda = FingerprintCard(
+        article_id="3971dee4-6a56-4d34-b450-dc6500269312",
+        actor="Vladimir Putin, Xi Jinping, Donald Trump",
+        action="meet",
+        object="trilateral summit",
+        summary=(
+            "Planned meeting in China among Putin, Xi, and Trump to discuss nuclear "
+            "arms, Ukraine, Iran, AI, and trade."
+        ),
+        location_label="China",
+        published_at=datetime(2026, 11, 17, 12, 40, 46, tzinfo=timezone.utc),
+        evidence={
+            "title": "What could Putin, Xi, and Trump discuss at their meeting in China? (VIDEO)"
+        },
+        llm_action_key="MEET",
+    )
+    multipolar = FingerprintCard(
+        article_id="6ebc9b1b-7ad9-480c-846e-64095b196da7",
+        actor="Vladimir Putin; Xi Jinping; Donald Trump",
+        action="held trilateral summit",
+        object="multipolar world order discussions",
+        summary=(
+            "Trilateral summit in Shenzhen between the Russian, Chinese, and US leaders, "
+            "described by an expert as a step toward a multipolar world."
+        ),
+        location_label="Shenzhen",
+        published_at=datetime(2026, 11, 20, 14, 33, 8, tzinfo=timezone.utc),
+        evidence={
+            "title": (
+                "The US Opens Up to Multipolar Future as Europe Remains Divided "
+                "on the Way Forward – Expert"
+            )
+        },
+        llm_action_key="MEET",
+    )
+    for other in (summit_agenda, multipolar):
+        explained = explain_relation(airport_meet_facet, other)
+        assert explained["decision"] != "SAME_EVENT", explained
+        assert "shared_named_meeting" not in (explained.get("positive_evidence") or [])
+
+
+def test_shared_named_meeting_true_summit_pair_still_links():
+    """Holdout-style: genuine summit↔summit coverage must keep shared_named_meeting."""
+    summit_agenda = FingerprintCard(
+        article_id="3971dee4-6a56-4d34-b450-dc6500269312",
+        actor="Vladimir Putin, Xi Jinping, Donald Trump",
+        action="meet",
+        object="trilateral summit",
+        summary=(
+            "Planned meeting in China among Putin, Xi, and Trump to discuss nuclear "
+            "arms, Ukraine, Iran, AI, and trade."
+        ),
+        location_label="China",
+        published_at=datetime(2026, 11, 17, 12, 40, 46, tzinfo=timezone.utc),
+        evidence={
+            "title": "What could Putin, Xi, and Trump discuss at their meeting in China? (VIDEO)"
+        },
+        llm_action_key="MEET",
+    )
+    multipolar = FingerprintCard(
+        article_id="6ebc9b1b-7ad9-480c-846e-64095b196da7",
+        actor="Vladimir Putin; Xi Jinping; Donald Trump",
+        action="held trilateral summit",
+        object="multipolar world order discussions",
+        summary=(
+            "Trilateral summit in Shenzhen between the Russian, Chinese, and US leaders."
+        ),
+        location_label="Shenzhen",
+        published_at=datetime(2026, 11, 20, 14, 33, 8, tzinfo=timezone.utc),
+        evidence={
+            "title": (
+                "The US Opens Up to Multipolar Future as Europe Remains Divided "
+                "on the Way Forward – Expert"
+            )
+        },
+        llm_action_key="MEET",
+    )
+    explained = explain_relation(summit_agenda, multipolar)
+    assert explained["decision"] == "SAME_EVENT"
+    assert "shared_named_meeting" in explained["positive_evidence"]
+
+
+def test_airport_greeting_primary_card_still_unrelated_to_summit():
+    """Greeting primary card (no MEET key) remains UNRELATED — pre-existing correct path."""
+    greeting = FingerprintCard(
+        article_id="a630c4fb-6178-47a5-b4ec-43bc521fd95a",
+        actor="Xi Jinping",
+        action="greeted and embraced",
+        object="Donald Trump",
+        summary=(
+            "Xi Jinping made a surprise appearance on the tarmac in Shenzhen to greet "
+            "and embrace Trump upon his arrival for APEC."
+        ),
+        location_label="Shenzhen, China",
+        published_at=datetime(2026, 11, 18, 11, 39, 28, tzinfo=timezone.utc),
+        confidence=0.9,
+        evidence={
+            "title": "Xi Jinping breaks protocol to greet and hug Trump at China airport"
+        },
+    )
+    summit = FingerprintCard(
+        article_id="3971dee4-6a56-4d34-b450-dc6500269312",
+        actor="Vladimir Putin, Xi Jinping, Donald Trump",
+        action="meet",
+        object="trilateral summit",
+        summary="Planned meeting in China among Putin, Xi, and Trump.",
+        published_at=datetime(2026, 11, 17, 12, 40, 46, tzinfo=timezone.utc),
+        evidence={
+            "title": "What could Putin, Xi, and Trump discuss at their meeting in China? (VIDEO)"
+        },
+        llm_action_key="MEET",
+    )
+    explained = explain_relation(greeting, summit)
+    assert explained["decision"] == "UNRELATED"
+
+
 def test_hard_news_title_augment_ignores_reaction_only_facets():
     from gni.events.extract import maybe_augment_hard_news_title_cards
 

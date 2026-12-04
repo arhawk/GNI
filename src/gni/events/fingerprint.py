@@ -1662,6 +1662,28 @@ _MEETING_CUES = re.compile(
     r"(summit|trilateral|meeting|talks|会晤|峰会|会见)",
     re.IGNORECASE,
 )
+# Title-level arrival/greeting cues. Co-extracted MEET facets inherit the article
+# title via evidence.title; without a title lock they SAME_EVENT summit packages
+# via shared_named_meeting even when object overlap is 0.
+_ARRIVAL_GREETING_TITLE = re.compile(
+    r"\b(airport|tarmac|greet(?:s|ed|ing)?|hug(?:s|ged|ging)?|"
+    r"embrace[ds]?|welcomed?\b.*\b(?:at|on)\b)",
+    re.IGNORECASE,
+)
+
+
+def _greeting_title_blocks_named_meeting(card: FingerprintCard) -> bool:
+    """True when the article title is an arrival/greeting instance, not a meeting.
+
+    Titles that also carry meeting/summit/talks cues (e.g. greet-at-airport-for-summit)
+    are allowed through so genuine airport-summit coverage can still link.
+    """
+    title = _card_title(card)
+    if not title:
+        return False
+    if not _ARRIVAL_GREETING_TITLE.search(title):
+        return False
+    return not bool(_MEETING_CUES.search(title))
 
 
 def _shared_named_meeting(
@@ -1676,6 +1698,11 @@ def _shared_named_meeting(
         act_blob = f"{a.action or ''} {b.action or ''}"
         if not _MEETING_CUES.search(act_blob):
             return False
+    # Title instance lock: refuse when either headline is airport/greeting-only.
+    # Fixes multi-facet co-extraction where a secondary MEET card on a greeting
+    # article inherits that title and falsely merges into summit packages.
+    if _greeting_title_blocks_named_meeting(a) or _greeting_title_blocks_named_meeting(b):
+        return False
     blob_a = _identity_blob(a).lower()
     blob_b = _identity_blob(b).lower()
     if not _MEETING_CUES.search(blob_a) or not _MEETING_CUES.search(blob_b):
