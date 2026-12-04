@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from gni.events.extract import (
     extract_from_structured_candidates,
     heuristic_extract,
+    maybe_augment_hard_news_title_cards,
     persist_candidates,
 )
 from gni.events.fingerprint import FingerprintCard, rule_relation
@@ -108,6 +109,7 @@ def cards_for_articles(
         )
         if rows:
             seen: set[str] = set()
+            loaded: list[FingerprintCard] = []
             for row in rows:
                 fp = row.fingerprint or {}
                 loc = fp.get("location") or {}
@@ -157,9 +159,19 @@ def cards_for_articles(
                 if key in seen:
                     continue
                 seen.add(key)
-                cards.append(card)
+                loaded.append(card)
                 if len(seen) >= 12:
                     break
+            # Persisted rows may be reaction/background-only — still retain title outcome.
+            loaded = maybe_augment_hard_news_title_cards(
+                loaded,
+                article_id=a.id,
+                title=a.title,
+                published_at=a.published_at or a.first_seen_at,
+                analysis_id=loaded[0].analysis_id if loaded else None,
+                article_version_id=loaded[0].article_version_id if loaded else None,
+            )
+            cards.extend(loaded)
             continue
 
         analysis = analyses.get(a.id)

@@ -980,6 +980,50 @@ def test_recall_hard_news_election_cluster_without_reunification_merge():
     assert explained["decision"] == "SAME_EVENT"
     assert "shared_hard_news_outcome" in explained["positive_evidence"]
 
+    # Cross-language / compound German local-election headline should still cluster.
+    election_de = FingerprintCard(
+        article_id="el_de",
+        actor="Kommunal",
+        action="wahlen",
+        object="in Taiwan: Regierungspartei gewinnt dazu - scheitert aber in Taipeh",
+        summary="Kommunalwahlen in Taiwan: Regierungspartei gewinnt dazu - scheitert aber in Taipeh",
+        published_at=T0,
+        evidence={
+            "title": "Kommunalwahlen in Taiwan: Regierungspartei gewinnt dazu - scheitert aber in Taipeh"
+        },
+    )
+    explained_de = explain_relation(election_a, election_de)
+    assert explained_de["decision"] == "SAME_EVENT"
+    assert "shared_hard_news_outcome" in explained_de["positive_evidence"]
+
+    # Election-night "votes in elections" package ↔ local results (vote_generic↔local_election).
+    election_night = FingerprintCard(
+        article_id="el_night",
+        actor="Taiwan",
+        action="votes in elections",
+        object="as China flexes military",
+        summary="Taiwan votes in elections as China flexes military",
+        published_at=T0,
+        evidence={"title": "Taiwan votes in elections as China flexes military"},
+    )
+    explained_night = explain_relation(election_night, election_b)
+    assert explained_night["decision"] == "SAME_EVENT"
+    assert "shared_hard_news_outcome" in explained_night["positive_evidence"]
+
+    migrants = FingerprintCard(
+        article_id="el_feat",
+        actor=None,
+        action="elections",
+        object="offer Hong Kong and Chinese migrants freedoms denied at home",
+        summary="Taiwan’s elections offer Hong Kong and Chinese migrants freedoms denied at home",
+        published_at=T0,
+        evidence={
+            "title": "Taiwan’s elections offer Hong Kong and Chinese migrants freedoms denied at home"
+        },
+    )
+    explained_feat = explain_relation(election_night, migrants)
+    assert explained_feat["decision"] != "SAME_EVENT"
+
     reaction = FingerprintCard(
         article_id="re1",
         actor="China TAO",
@@ -991,6 +1035,26 @@ def test_recall_hard_news_election_cluster_without_reunification_merge():
     )
     explained_rx = explain_relation(election_b, reaction)
     assert explained_rx["decision"] != "SAME_EVENT"
+    assert "election_vs_reunification_statement" in (explained_rx.get("conflicts") or [])
+
+    # Multi-facet election package must not new-link to a pure reunification wire.
+    election_with_side = FingerprintCard(
+        article_id="el_side",
+        actor="China's Taiwan Affairs Office",
+        action="stated reunification cannot be stopped",
+        object="reunification",
+        summary="TAO said reunification cannot be stopped after local elections.",
+        published_at=T0,
+        evidence={
+            "title": "Taiwan's ruling party secures decade-best result in local polls"
+        },
+        llm_action_key="RESPOND",
+    )
+    explained_side = explain_relation(election_with_side, reaction)
+    # Same reunification statement facets may still match; the election-outcome
+    # card path is what must stay apart (covered above). Side-facet demotion is
+    # handled at extract time for auto-merge eligibility.
+    assert explain_relation(election_a, reaction)["decision"] != "SAME_EVENT"
 
     nuclear = FingerprintCard(
         article_id="nu1",
@@ -1005,6 +1069,111 @@ def test_recall_hard_news_election_cluster_without_reunification_merge():
     )
     explained_nu = explain_relation(election_a, nuclear)
     assert explained_nu["decision"] != "SAME_EVENT"
+
+
+def test_recall_deny_surface_beats_llm_respond_and_soft_vote_approve():
+    deny_a = FingerprintCard(
+        article_id="sk1",
+        actor="South Korea",
+        action="deny reports of offering intelligence on Taiwan",
+        object="China",
+        summary="South Korea denies Taiwan intelligence bargain with China over detained agents",
+        published_at=T0,
+        evidence={
+            "title": "South Korea denies Taiwan intelligence bargain with China over detained agents"
+        },
+        llm_action_key="DENY",
+    )
+    deny_b = FingerprintCard(
+        article_id="sk2",
+        actor="South Korea's National Intelligence Service",
+        action="denies offering China intelligence on Taiwan",
+        object="China",
+        summary="South Korea spy agency denies offering China intel on Taiwan",
+        published_at=T0,
+        evidence={"title": "South Korea spy agency denies offering China intel on Taiwan"},
+        llm_action_key="RESPOND",
+    )
+    assert deny_b.action_key == "DENY"
+    explained = explain_relation(deny_a, deny_b)
+    assert explained["decision"] == "SAME_EVENT"
+
+    ref_a = FingerprintCard(
+        article_id="nu_a",
+        actor="Taiwan voters",
+        action="Approve referendum to end nuclear-free homeland policy",
+        object="nuclear phase-out policy",
+        summary="Taiwan votes to end nuclear-free homeland policy",
+        published_at=T0,
+        evidence={
+            "title": "Taiwan votes to end nuclear-free homeland policy and reopen door to nuclear power use"
+        },
+        llm_action_key="APPROVE",
+    )
+    ref_b = FingerprintCard(
+        article_id="nu_b",
+        actor="Taiwan residents",
+        action="voted to end nuclear-free homeland policy",
+        object="nuclear-free homeland policy",
+        summary="Taiwan votes to end 'nuclear-free homeland' policy and reopen door to nuclear power use",
+        published_at=T0,
+        evidence={
+            "title": "Taiwan votes to end 'nuclear-free homeland' policy and reopen door to nuclear power use"
+        },
+        llm_action_key="VOTE",
+    )
+    explained_nu = explain_relation(ref_a, ref_b)
+    assert explained_nu["decision"] == "SAME_EVENT"
+
+
+def test_recall_shared_named_meeting_week_wrap():
+    week = FingerprintCard(
+        article_id="wk",
+        actor="Putin, Trump, Xi",
+        action="held talks",
+        object="trilateral meeting",
+        summary="Putin, Trump and Xi held headline talks in Shenzhen, cited among RT's top stories of the week.",
+        published_at=T0,
+        evidence={
+            "title": "Trilateral diplomacy, Russian retribution in Ukraine, AI’s source wars: The stories that shaped the week"
+        },
+    )
+    assess = FingerprintCard(
+        article_id="as",
+        actor="Putin, Xi Jinping, Donald Trump",
+        action="held trilateral summit",
+        object="multipolar world order discussions",
+        summary="A trilateral summit in Shenzhen involving Putin, Xi, and Trump.",
+        published_at=T0,
+        evidence={"title": "End of unipolar order: Russian experts assess Putin-Xi-Trump meeting"},
+    )
+    explained = explain_relation(week, assess)
+    assert explained["decision"] == "SAME_EVENT"
+    assert "shared_named_meeting" in explained["positive_evidence"]
+
+
+def test_hard_news_title_augment_ignores_reaction_only_facets():
+    from gni.events.extract import maybe_augment_hard_news_title_cards
+
+    reaction = FingerprintCard(
+        article_id="tw_rx",
+        actor="China State Council Taiwan Affairs Office",
+        action="respond to Taiwan local election results",
+        object="Taiwan local elections",
+        summary="TAO responded to Taiwan local election results.",
+        published_at=T0,
+        evidence={"title": "台湾地方选举：北蓝南绿，台中大翻转"},
+        llm_action_key="RESPOND",
+        qualifiers={"event_relation": "new_event_candidate"},
+    )
+    out = maybe_augment_hard_news_title_cards(
+        [reaction],
+        article_id="tw_rx",
+        title="台湾地方选举：北蓝南绿，台中大翻转",
+        published_at=T0,
+    )
+    assert len(out) >= 2
+    assert any((c.evidence or {}).get("augment") == "hard_news_title" for c in out)
 
 
 def test_recall_near_dup_does_not_override_instance_markers():

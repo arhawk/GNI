@@ -40,7 +40,7 @@ _EN_PATTERNS = [
     # Hard-news election / referendum headlines (actor optional).
     re.compile(
         r"(?P<actor>[A-Z][\w\.\-]+(?:\s+[A-Z][\w\.\-]+){0,3})?\s*"
-        r"(?P<action>elections?|votes?|voted|referendum|polls?|wahlen?|选举|公投|投票)\b"
+        r"(?P<action>elections?|votes?|voted|referendum|polls?|kommunalwahlen|wahlen?|选举|公投|投票)\b"
         r"(?P<object>.{0,80})",
         re.I,
     ),
@@ -106,8 +106,19 @@ _CLEAR_ACTION_TOKENS = frozenset(
 
 _HARD_NEWS_TITLE_RE = re.compile(
     r"(election|elections|referendum|vote|votes|voted|poll|polls|mayor|"
-    r"wahl|wahlen|选举|公投|投票|选战)",
+    r"wahl|wahlen|kommunalwahlen|选举|公投|投票|选战)",
     re.IGNORECASE,
+)
+
+# Primary-outcome actions only — reaction/statement facets that merely *mention*
+# an election in summary must not suppress title-derived hard-news retention.
+_HARD_NEWS_OUTCOME_ACTION_RE = re.compile(
+    r"(elect(?:ion|ions|ed)?|vote[sd]?|voting|referendum|ballot|polls?|"
+    r"won|win|gains?|concede[sd]?|wahlen?|kommunal|选举|公投|投票|选战)",
+    re.IGNORECASE,
+)
+_HARD_NEWS_NON_OUTCOME_ACTION_KEYS = frozenset(
+    {"RESPOND", "WARN", "SANCTION", "ACCUSE", "MEET", "VISIT", "INVEST"}
 )
 
 PROMPT_VERSION = "deterministic_v0.2"
@@ -443,33 +454,95 @@ def extract_from_structured_candidates(
     # Hard-news retention: when the title clearly reports an election/referendum/vote but
     # structured candidates only captured side mentions (or unrelated complete facets),
     # keep a title-derived candidate so syndication/cluster matching is not starved.
-    if title and _HARD_NEWS_TITLE_RE.search(title):
-        has_outcome_card = any(
-            (not c.is_background)
-            and (
-                _HARD_NEWS_TITLE_RE.search(c.action or "")
-                or _HARD_NEWS_TITLE_RE.search(c.summary or "")
-            )
-            for c in cards
-        )
-        if not has_outcome_card:
-            for h in heuristic_extract(
-                article_id=article_id,
-                title=title,
-                published_at=published_at,
-                spans=spans,
-                analysis_id=analysis_id,
-                article_version_id=article_version_id,
-            ):
-                if h.is_background:
-                    continue
-                h.evidence = {
-                    **(h.evidence or {}),
-                    "title": title,
-                    "augment": "hard_news_title",
-                }
-                cards.append(h)
-    return cards
+    return maybe_augment_hard_news_title_cards(
+        cards,
+        article_id=article_id,
+        title=title,
+        published_at=published_at,
+        spans=spans,
+        analysis_id=analysis_id,
+        article_version_id=article_version_id,
+    )
+
+
+def _is_primary_hard_news_outcome_card(card: FingerprintCard) -> bool:
+    """True only for primary vote/election/referendum outcome facets."""
+    if card.is_background:
+        return False
+    if card.action_key in _HARD_NEWS_NON_OUTCOME_ACTION_KEYS:
+        return False
+    if card.action_key == "VOTE":
+        return True
+    # Require the outcome cue on the action surface — not summary alone —
+    # so "respond to Taiwan local election results" does not count.
+    return bool(_HARD_NEWS_OUTCOME_ACTION_RE.search(card.action or ""))
+
+
+_REUNIFICATION_SIDE_RE = re.compile(r"(reunif|re\-unif|统一|統一)", re.IGNORECASE)
+
+
+def _demote_reunification_side_facets(
+    cards: list[FingerprintCard],
+    *,
+    title: str | None,
+) -> list[FingerprintCard]:
+    """On election/referendum headlines, demote embedded reunification reaction facets.
+
+    Prevents multi-facet election packages from auto-merging into pure reunification
+    statement articles via a secondary RESPOND card.
+    """
+    if not title or not _HARD_NEWS_TITLE_RE.search(title):
+        return cards
+    if _REUNIFICATION_SIDE_RE.search(title):
+        return cards
+    out: list[FingerprintCard] = []
+    for c in cards:
+        blob = f"{c.action or ''} {c.object or ''} {c.summary or ''}"
+        if c.action_key in {"RESPOND", "WARN", "ACCUSE"} and _REUNIFICATION_SIDE_RE.search(blob):
+            quals = dict(c.qualifiers or {})
+            quals["event_relation"] = "background_reference"
+            c.qualifiers = quals
+            ev = dict(c.evidence or {})
+            ev["demote"] = "reunification_side_facet"
+            c.evidence = ev
+        out.append(c)
+    return out
+
+
+def maybe_augment_hard_news_title_cards(
+    cards: list[FingerprintCard],
+    *,
+    article_id: str,
+    title: str | None,
+    published_at: datetime | None = None,
+    spans: list[str] | None = None,
+    analysis_id: str | None = None,
+    article_version_id: str | None = None,
+) -> list[FingerprintCard]:
+    """Append a title-derived hard-news outcome card when structured facets lack one."""
+    cards = _demote_reunification_side_facets(cards, title=title)
+    if not title or not _HARD_NEWS_TITLE_RE.search(title):
+        return cards
+    if any(_is_primary_hard_news_outcome_card(c) for c in cards):
+        return cards
+    out = list(cards)
+    for h in heuristic_extract(
+        article_id=article_id,
+        title=title,
+        published_at=published_at,
+        spans=spans,
+        analysis_id=analysis_id,
+        article_version_id=article_version_id,
+    ):
+        if h.is_background:
+            continue
+        h.evidence = {
+            **(h.evidence or {}),
+            "title": title,
+            "augment": "hard_news_title",
+        }
+        out.append(h)
+    return out
 
 
 def extract_for_articles(

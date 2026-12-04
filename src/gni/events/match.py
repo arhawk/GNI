@@ -361,8 +361,14 @@ def _passes_bridge_check(
         }
     pe_rep = set(explained_rep.get("positive_evidence") or [])
     if "shared_hard_news_outcome" in pe_rep:
-        bridge_floor = 0.50
-    elif pe_rep & {"near_duplicate_syndication", "shared_instance_marker"}:
+        bridge_floor = 0.40
+    elif "shared_named_meeting" in pe_rep:
+        bridge_floor = 0.55
+    elif pe_rep & {
+        "near_duplicate_syndication",
+        "shared_instance_marker",
+        "shared_action_key_instance",
+    }:
         bridge_floor = 0.68
     else:
         bridge_floor = 0.72
