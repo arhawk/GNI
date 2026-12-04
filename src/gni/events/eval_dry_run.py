@@ -25,7 +25,12 @@ from gni.events.extract import (
     maybe_augment_hard_news_title_cards,
     persist_candidates,
 )
-from gni.events.fingerprint import FingerprintCard, explain_relation, rule_relation
+from gni.events.fingerprint import (
+    FingerprintCard,
+    action_key_gap_summary,
+    explain_relation,
+    rule_relation,
+)
 from gni.events.llm_usage import get_usage, reset_usage
 from gni.events.match import (
     FingerprintCluster,
@@ -1649,6 +1654,7 @@ def run_dry_run_evaluation(
                 definition="Cards with non-null action_key / all cards.",
                 source="FingerprintCard.action_key",
             ),
+            "action_key_gaps": action_key_gap_summary(cards),
             # Alias: coverage metric, not precision. Prefer multi_article_link_coverage.
             "event_linking_rate": round(linking_rate, 4) if linking_rate_den else None,
             "multi_article_link_coverage": multi_article_link_coverage,
