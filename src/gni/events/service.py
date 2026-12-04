@@ -371,7 +371,12 @@ def _stable_event_id(fingerprint: str) -> str:
 
 
 def _persist_fingerprint_cluster(session: Session, cl: FingerprintCluster) -> tuple[str, bool]:
-    """Upsert by fingerprint_hash / deterministic UUID. Returns (event_id, created_new)."""
+    """Upsert by fingerprint_hash / deterministic UUID. Returns (event_id, created_new).
+
+    Article links use ``cl.article_ids`` (deduped projection). Matching may retain multiple
+    facets per article in ``cl.cards``; persistence writes at most one EventArticle per
+    (event_id, article_id). Schema already allows one article across multiple events.
+    """
     fp = cl.fingerprint_hash
     existing = session.scalar(select(Event).where(Event.fingerprint_hash == fp).limit(1))
     if existing is None:
