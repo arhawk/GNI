@@ -103,11 +103,55 @@ def estimate_token_cost_usd(*, prompt_tokens: int, completion_tokens: int) -> fl
     return round((max(0, prompt_tokens) * 0.14 + max(0, completion_tokens) * 0.28) / 1_000_000, 6)
 
 
+def chat_completions_url(base_url: str) -> str:
+    """Normalize an OpenAI-compatible base URL to the chat completions endpoint.
+
+    Accepts either a root/base (`…/v1`) or a full `…/chat/completions` URL.
+    """
+    root = (base_url or "").strip().rstrip("/")
+    if root.endswith("/chat/completions"):
+        return root
+    return f"{root}/chat/completions"
+
+
+def _http_error(resp: httpx.Response, *, provider: str, model: str) -> httpx.HTTPStatusError:
+    """Raise a status error with a redacted, provider-aware message (no secrets)."""
+    detail = ""
+    err_type = ""
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                err_type = str(err.get("type") or "")
+                detail = str(err.get("message") or "")
+            elif isinstance(err, str):
+                detail = err
+            else:
+                detail = str(payload.get("message") or "")
+    except Exception:
+        detail = (resp.text or "")[:240]
+    detail = detail.replace("\n", " ").strip()
+    if len(detail) > 240:
+        detail = detail[:237] + "..."
+    bits = [f"LLM HTTP {resp.status_code}", f"provider={provider}", f"model={model}"]
+    if err_type:
+        bits.append(f"error_type={err_type}")
+    if detail:
+        bits.append(detail)
+    message = "; ".join(bits)
+    return httpx.HTTPStatusError(message, request=resp.request, response=resp)
+
+
 class DeepSeekLLMProvider(BaseLLMProvider):
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         if not self.settings.llm_api_key:
             raise RuntimeError("GNI_LLM_API_KEY is required for DeepSeek provider")
+
+    @property
+    def provider_name(self) -> str:
+        return (self.settings.llm_provider or "deepseek").strip() or "deepseek"
 
     def generate_json(
         self,
@@ -122,7 +166,7 @@ class DeepSeekLLMProvider(BaseLLMProvider):
     ) -> LLMCallResult:
         """Generic OpenAI-compatible structured JSON chat call with retries & usage telemetry."""
         chosen_model = model or self.settings.llm_model or "deepseek-chat"
-        url = self.settings.llm_base_url.rstrip("/") + "/chat/completions"
+        url = chat_completions_url(self.settings.llm_base_url)
         headers = {
             "Authorization": f"Bearer {self.settings.llm_api_key}",
             "Content-Type": "application/json",
@@ -146,9 +190,20 @@ class DeepSeekLLMProvider(BaseLLMProvider):
                 with httpx.Client(timeout=timeout) as client:
                     resp = client.post(url, headers=headers, json=body)
                     if resp.status_code in {429, 500, 502, 503, 504} and attempt < max_retries:
+                        # OpenCode free-tier quota/policy errors are not transient — do not retry.
+                        err_type = ""
+                        try:
+                            payload = resp.json()
+                            if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                                err_type = str(payload["error"].get("type") or "")
+                        except Exception:
+                            err_type = ""
+                        if err_type in {"FreeUsageLimitError", "FreeTierError"}:
+                            raise _http_error(resp, provider=self.provider_name, model=chosen_model)
                         time.sleep(min(4.0, 1.0 * (2**attempt)))
                         continue
-                    resp.raise_for_status()
+                    if resp.is_error:
+                        raise _http_error(resp, provider=self.provider_name, model=chosen_model)
                     data = resp.json()
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 choice0 = data["choices"][0]
@@ -176,7 +231,7 @@ class DeepSeekLLMProvider(BaseLLMProvider):
                 return LLMCallResult(
                     parsed=parsed,
                     raw_text=raw_text,
-                    provider="deepseek",
+                    provider=self.provider_name,
                     model_version=model_ver,
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
@@ -200,7 +255,7 @@ class DeepSeekLLMProvider(BaseLLMProvider):
     def generate(self, prompt: str, **kwargs: Any) -> str:
         model = kwargs.get("model") or self.settings.llm_model
         max_tokens = int(kwargs.get("max_tokens") or min(self.settings.per_article_token_limit, 4000))
-        url = self.settings.llm_base_url.rstrip("/") + "/chat/completions"
+        url = chat_completions_url(self.settings.llm_base_url)
         headers = {
             "Authorization": f"Bearer {self.settings.llm_api_key}",
             "Content-Type": "application/json",
